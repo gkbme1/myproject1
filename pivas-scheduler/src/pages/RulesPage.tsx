@@ -1,5 +1,5 @@
 import { SaveIndicator } from '../components/SaveIndicator';
-import { DEFAULT_RULES, describeRule, getRules } from '../domain/rulesEngine';
+import { BEHAVIOR_RULE_TYPES, DEFAULT_RULES, describeRule, getRules } from '../domain/rulesEngine';
 import type { AppData, RuleConfig } from '../domain/types';
 import { useAppStore } from '../store/appStore';
 
@@ -61,8 +61,59 @@ export function RulesPage({ data }: { data: AppData }) {
     </label>
   );
 
+  const weekdayPicker = (rule: RuleConfig & { weekdays: number[] }, label: string) => (
+    <span className="menu-row" style={{ gap: 2, fontSize: 12 }}>
+      <span className="muted">{label}</span>
+      {WEEKDAYS.map((w, i) => (
+        <label key={w} className="menu-row" style={{ gap: 1 }}>
+          <input
+            type="checkbox"
+            checked={rule.weekdays.includes(i)}
+            onChange={(e) => update(rule.id, { weekdays: e.target.checked ? [...rule.weekdays, i] : rule.weekdays.filter((x) => x !== i) } as Partial<RuleConfig>)}
+          />
+          周{w}
+        </label>
+      ))}
+    </span>
+  );
+
   const params = (rule: RuleConfig) => {
     switch (rule.type) {
+      case 'comboLimit':
+        return (
+          <>
+            {rule.items.map((it, k) => (
+              <label key={k} className="menu-row" style={{ gap: 4, fontSize: 12 }}>
+                <input
+                  className="input"
+                  style={{ width: 44, height: 28 }}
+                  defaultValue={it.shift}
+                  key={it.shift}
+                  aria-label="班次"
+                  onBlur={(e) => e.target.value.trim() && update(rule.id, { items: rule.items.map((x, j) => (j === k ? { ...x, shift: e.target.value.trim() } : x)) })}
+                />
+                <span className="muted">≤</span>
+                <input
+                  className="input"
+                  type="number"
+                  min={0}
+                  style={{ width: 54, height: 28 }}
+                  value={it.max}
+                  aria-label={`${it.shift} 每轮最多`}
+                  onChange={(e) => e.target.value !== '' && update(rule.id, { items: rule.items.map((x, j) => (j === k ? { ...x, max: Math.max(0, Number(e.target.value)) } : x)) })}
+                />
+              </label>
+            ))}
+            {num(rule, 'totalMax', '合计≤')}
+          </>
+        );
+      case 'noLeaveOnWeekday':
+        return weekdayPicker(rule, '不能调休的日子');
+      case 'noLeaveShift':
+      case 'balanceSwap':
+        return list(rule, 'shifts', '班次');
+      case 'lockRest':
+        return <span className="muted" style={{ fontSize: 12 }}>关掉后，找不到调休的人时会拉当天休息的人顶班（放在最后考虑）</span>;
       case 'maxConsecutiveWork':
         return (
           <>
@@ -102,19 +153,7 @@ export function RulesPage({ data }: { data: AppData }) {
         return (
           <>
             {text(rule, 'shift', '班次')}
-            <span className="menu-row" style={{ gap: 2, fontSize: 12 }}>
-              <span className="muted">不能排在</span>
-              {WEEKDAYS.map((w, i) => (
-                <label key={w} className="menu-row" style={{ gap: 1 }}>
-                  <input
-                    type="checkbox"
-                    checked={rule.weekdays.includes(i)}
-                    onChange={(e) => update(rule.id, { weekdays: e.target.checked ? [...rule.weekdays, i] : rule.weekdays.filter((x) => x !== i) })}
-                  />
-                  周{w}
-                </label>
-              ))}
-            </span>
+            {weekdayPicker(rule, '不能排在')}
           </>
         );
       case 'noConsecutiveShift':
@@ -151,16 +190,20 @@ export function RulesPage({ data }: { data: AppData }) {
               </span>
               <span style={{ fontSize: 13, fontWeight: 500 }}>{describeRule(rule)}</span>
               <span>
-                <select
-                  className="input"
-                  style={{ height: 28, color: rule.severity === 'hard' ? 'var(--danger)' : 'var(--warn)' }}
-                  value={rule.severity}
-                  onChange={(e) => update(rule.id, { severity: e.target.value as RuleConfig['severity'] })}
-                  aria-label="违反时"
-                >
-                  <option value="hard">拦截</option>
-                  <option value="soft">只提示</option>
-                </select>
+                {BEHAVIOR_RULE_TYPES.includes(rule.type) ? (
+                  <span className="muted" style={{ fontSize: 12 }}>调休联动时生效</span>
+                ) : (
+                  <select
+                    className="input"
+                    style={{ height: 28, color: rule.severity === 'hard' ? 'var(--danger)' : 'var(--warn)' }}
+                    value={rule.severity}
+                    onChange={(e) => update(rule.id, { severity: e.target.value as RuleConfig['severity'] })}
+                    aria-label="违反时"
+                  >
+                    <option value="hard">拦截</option>
+                    <option value="soft">只提示</option>
+                  </select>
+                )}
               </span>
               <span className="menu-row" style={{ gap: 10, padding: '6px 8px' }}>
                 {params(rule)}

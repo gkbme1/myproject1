@@ -83,6 +83,7 @@ export type ChangeKind =
   | 'return' // 还班
   | 'delete' // 删除班次
   | 'custom' // 填写自定义内容
+  | 'longLeave' // 长假：冻结人员的班分配给别人
   | 'import'; // 导入
 
 // 联动里每个人的角色，用来决定显示颜色：申请人蓝字，被联动改班的人红字
@@ -134,7 +135,17 @@ export type RuleConfig =
   | { id: string; type: 'roundGroupLimit'; enabled: boolean; severity: RuleSeverity; shifts: string[]; max: number }
   | { id: string; type: 'minRestDays'; enabled: boolean; severity: RuleSeverity; normal: number; withShift: string; withShiftDays: number }
   | { id: string; type: 'dailyHeadcount'; enabled: boolean; severity: RuleSeverity; shift: string; min: number; max: number }
-  | { id: string; type: 'noConsecutiveShift'; enabled: boolean; severity: RuleSeverity; shift: string };
+  | { id: string; type: 'noConsecutiveShift'; enabled: boolean; severity: RuleSeverity; shift: string }
+  // 几个班次各自有上限，合计还有上限（如 A≤3、T≤3、A+T≤5），放在一条规则里一起判断
+  | { id: string; type: 'comboLimit'; enabled: boolean; severity: RuleSeverity; items: { shift: string; max: number }[]; totalMax: number }
+  // 这几天不能申请调休（如周六、周日）
+  | { id: string; type: 'noLeaveOnWeekday'; enabled: boolean; severity: RuleSeverity; weekdays: number[] }
+  // 这些班次不能申请调休（如 3-4、3-5、3-6、3-7）
+  | { id: string; type: 'noLeaveShift'; enabled: boolean; severity: RuleSeverity; shifts: string[] }
+  // 跨天换班：接了这些有数量限制的班，自动在另一天把同样的班换回给对方，保证一进一出
+  | { id: string; type: 'balanceSwap'; enabled: boolean; severity: RuleSeverity; shifts: string[] }
+  // 休锁定：排好的“休”不参与调休联动（不会被拉来顶班）
+  | { id: string; type: 'lockRest'; enabled: boolean; severity: RuleSeverity };
 
 export interface AppSettings {
   operator: string; // 记在修改记录里的操作人

@@ -78,11 +78,10 @@ describe('规则引擎', () => {
     expect(before.length).toBeGreaterThanOrEqual(0);
   });
 
-  it('A 班每轮超过 3 个只提示不拦截', () => {
-    // 何蕾已有 4 个 A（示例数据里），把第 12 天的 T 也换成 A
+  it('A≤3、T≤3、A+T≤5 放在一条规则里一起拦截', () => {
+    // 何蕾已有 4 个 A（示例数据里），再把第 12 天的 T 换成 A，A 更多了
     const r = checkChanges(ctx, [change('何蕾', 11, 'A')]);
-    expect(r.hard).toHaveLength(0);
-    expect(r.soft.map((v) => v.ruleId)).toContain('limitA');
+    expect(r.hard.map((v) => v.ruleId)).toContain('limitAT');
   });
 
   it('3-6、夜班不能调休', () => {

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { SaveIndicator } from '../components/SaveIndicator';
 import { getRound, newId } from '../domain/schedule';
@@ -19,12 +19,15 @@ const STATUS_BADGE: Record<PersonStatus, string> = {
 const STATUS_LONG: Record<PersonStatus, string> = {
   active: '在岗，正常轮班和联动',
   noRotate: '在岗，锁行（生成下一轮时留在原行），但参与联动换班',
-  frozen: '冻结（暂时不排，如休产假）',
+  frozen: '冻结 / 长假（暂时不排，如休产假，排班表里隐藏）',
 };
 
 export function PeoplePage({ data }: { data: AppData }) {
   const updatePerson = useAppStore((s) => s.updatePerson);
   const addPerson = useAppStore((s) => s.addPerson);
+  const addPersonToRound = useAppStore((s) => s.addPersonToRound);
+  const removePersonFromRound = useAppStore((s) => s.removePersonFromRound);
+  const deletePerson = useAppStore((s) => s.deletePerson);
   const setRoundPersonOrder = useAppStore((s) => s.setRoundPersonOrder);
   const round = getRound(data);
   const roundIds = round.personIds ?? [...data.people].sort((a, b) => a.order - b.order).map((p) => p.id);
@@ -33,6 +36,20 @@ export function PeoplePage({ data }: { data: AppData }) {
   const [search, setSearch] = useState('');
   const [newName, setNewName] = useState('');
   const [newLevel, setNewLevel] = useState(data.levels[0]?.id ?? 'L1');
+  const [notice, setNotice] = useState('');
+  const [scrollTo, setScrollTo] = useState('');
+
+  // 新增 / 加回的人选中后滚到他那一行，人多时不用自己往下找
+  useEffect(() => {
+    if (!scrollTo) return;
+    document.querySelector(`[data-person="${scrollTo}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    setScrollTo('');
+  }, [scrollTo, data]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(''), 8000);
+    return () => clearTimeout(timer);
+  }, [notice]);
 
   const levels = [...data.levels].sort((a, b) => a.order - b.order);
   const shifts = [...data.shifts].filter((s) => s.category !== 'off' && s.category !== 'leave').sort((a, b) => a.order - b.order);
@@ -63,9 +80,22 @@ export function PeoplePage({ data }: { data: AppData }) {
     setRoundPersonOrder(ids);
   };
 
+  const trimmed = newName.trim();
+  const duplicate = trimmed ? data.people.find((p) => p.name === trimmed) ?? null : null;
+
+  const focusPerson = (id: string) => {
+    setSearch('');
+    setSelectedId(id);
+    setScrollTo(id);
+  };
+
   const create = () => {
     const name = newName.trim();
-    if (!name || data.people.some((p) => p.name === name)) return;
+    if (!name) return;
+    if (duplicate) {
+      focusPerson(duplicate.id);
+      return;
+    }
     const person: Person = {
       id: newId('p'),
       name,
@@ -77,8 +107,29 @@ export function PeoplePage({ data }: { data: AppData }) {
       note: '',
     };
     addPerson(person, true);
-    setSelectedId(person.id);
+    focusPerson(person.id);
     setNewName('');
+    const level = data.levels.find((l) => l.id === newLevel);
+    setNotice(`已新增 ${name}，排在本轮 ${level ? levelLabel(level) : ''} 的最后；排班表里这一行先是空白格，可以点格子排班`);
+  };
+
+  // 以前各轮里有排班或修改记录的人不能彻底删除，只能不放在本轮里，保证以前的排班表还能看
+  const usedElsewhere = (p: Person) =>
+    data.rounds.some((r) =>
+      r.personIds ? r.personIds.includes(p.id) : Object.entries(r.base).some(([k, v]) => v !== null && k.startsWith(p.id + '|')),
+    ) || data.changes.some((c) => c.changes.some((ch) => ch.personId === p.id));
+
+  const removeFromRound = (p: Person) => {
+    if (!window.confirm(`把 ${p.name} 移出本轮排班表？\n\n本轮里他的格子不再显示、不参与规则检查和联动；以前的轮次不受影响。之后可以在“不在本轮排班表里的人员”里加回来。`)) return;
+    removePersonFromRound(p.id);
+    setNotice(`已把 ${p.name} 移出本轮，可以在列表最下面找到他`);
+  };
+
+  const remove = (p: Person) => {
+    if (!window.confirm(`彻底删除 ${p.name}？删除后不能恢复。`)) return;
+    deletePerson(p.id);
+    setSelectedId(roundIds[0] ?? '');
+    setNotice(`已删除 ${p.name}`);
   };
 
   const shiftPicker = (label: string, value: ShiftId[], onChange: (v: ShiftId[]) => void) => (
@@ -113,6 +164,7 @@ export function PeoplePage({ data }: { data: AppData }) {
   const row = (p: Person, movable: boolean) => (
     <div
       key={p.id}
+      data-person={p.id}
       className="table-row"
       style={{
         gridTemplateColumns: '1fr 80px 1.4fr 76px',
@@ -175,10 +227,17 @@ export function PeoplePage({ data }: { data: AppData }) {
                 </option>
               ))}
             </select>
-            <button className="btn primary" type="submit" disabled={!newName.trim() || data.people.some((p) => p.name === newName.trim())}>
-              ＋ 新增到本轮
+            <button className="btn primary" type="submit" disabled={!trimmed} title={duplicate ? '已有同名人员，点击定位到他' : undefined}>
+              {duplicate ? '定位同名人员' : '＋ 新增到本轮'}
             </button>
           </form>
+          {duplicate && (
+            <div className="menu-note" style={{ color: 'var(--warn)', background: '#fff7ed' }}>
+              已经有叫“{duplicate.name}”的人员（{inRound.has(duplicate.id) ? '在本轮排班表里' : '不在本轮排班表里'}），不能重名。
+              {inRound.has(duplicate.id) ? '如果是另一个人，请在名字后面加区分字样。' : '如果是同一个人，选中他后点“加回本轮”。'}
+            </div>
+          )}
+          {notice && <div className="menu-note" style={{ color: '#15803d', background: '#ecfdf3' }}>{notice}</div>}
           <div className="card" style={{ overflow: 'hidden' }}>
             {levels.map((level) => {
               const people = roundIds.map((id) => peopleById.get(id)!).filter((p) => p && p.levelId === level.id && matches(p));
@@ -234,6 +293,9 @@ export function PeoplePage({ data }: { data: AppData }) {
                 </label>
               ))}
             </fieldset>
+            {selected.status === 'frozen' && (
+              <div className="menu-note">排班表里不再显示 {selected.name}；他本轮剩下的班，在排班页上方点“分配给调休的人”一键分出去。</div>
+            )}
             {shiftPicker('只允许上这些班（不选 = 按级别权限）', selected.onlyShifts, (v) => updatePerson(selected.id, { onlyShifts: v }))}
             {shiftPicker('禁止上这些班', selected.bannedShifts, (v) => updatePerson(selected.id, { bannedShifts: v }))}
             <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -241,6 +303,35 @@ export function PeoplePage({ data }: { data: AppData }) {
               <CommitInput key={selected.id + '-note'} value={selected.note ?? ''} placeholder="输完点别处或按回车保存" onCommit={(v) => updatePerson(selected.id, { note: v })} />
             </label>
             <div className="menu-note">改级别、状态、特例只影响之后的排班和调班，已经排好的班不会被改动。</div>
+            <div className="menu-row" style={{ borderTop: '1px solid var(--line-soft)', paddingTop: 12 }}>
+              {inRound.has(selected.id) ? (
+                <button className="btn" style={{ color: 'var(--danger)' }} onClick={() => removeFromRound(selected)}>
+                  － 移出本轮
+                </button>
+              ) : (
+                <>
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      addPersonToRound(selected.id);
+                      setScrollTo(selected.id);
+                      setNotice(`已把 ${selected.name} 加回本轮`);
+                    }}
+                  >
+                    ＋ 加回本轮
+                  </button>
+                  <button
+                    className="btn"
+                    style={{ color: 'var(--danger)' }}
+                    disabled={usedElsewhere(selected)}
+                    title={usedElsewhere(selected) ? '以前的轮次里有他的排班或修改记录，只能不放在本轮里' : undefined}
+                    onClick={() => remove(selected)}
+                  >
+                    彻底删除
+                  </button>
+                </>
+              )}
+            </div>
           </section>
         )}
       </div>

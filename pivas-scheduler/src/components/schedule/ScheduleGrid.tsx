@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { CSSProperties, MouseEvent } from 'react';
 import { isWeekend, shortDate, weekdayName } from '../../domain/dates';
 import { findLeavePlans, findReturnOptions } from '../../domain/plans';
-import { violationText } from '../../domain/rulesEngine';
+import { checkLeaveRules, violationText } from '../../domain/rulesEngine';
 import { describeCell, lastAppliedIndex } from '../../domain/schedule';
 import type { AppData, CellValue, LevelId, Person, ShiftType } from '../../domain/types';
 import { cellKey, levelLabel } from '../../domain/types';
@@ -10,6 +10,8 @@ import { useAppStore } from '../../store/appStore';
 import { CellMenu } from './CellMenu';
 import type { MenuPlacement } from './CellMenu';
 import { PlanPanel } from './PlanPanel';
+import { LongLeaveDialog } from './LongLeaveDialog';
+import { pendingLongLeaveShifts } from '../../domain/longLeave';
 import type { ScheduleView } from './useScheduleView';
 
 interface OpenCell {
@@ -41,6 +43,24 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
   const [toast, setToast] = useState('');
   const [showViolations, setShowViolations] = useState(false);
   const [focusKey, setFocusKey] = useState('');
+  const [showFrozen, setShowFrozen] = useState(false);
+  const [longLeaveFor, setLongLeaveFor] = useState<string | null>(null);
+  // 默认只给最近一次操作动到的格子上底色；以前的改动恢复成普通颜色，免得一屏都是颜色分不清
+  const [showAllMarks, setShowAllMarksState] = useState(() => {
+    try {
+      return localStorage.getItem('grid.showAllMarks') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const setShowAllMarks = (v: boolean) => {
+    setShowAllMarksState(v);
+    try {
+      localStorage.setItem('grid.showAllMarks', v ? '1' : '0');
+    } catch {
+      // 存不了就只在这次打开时有效
+    }
+  };
 
   // 提示条几秒后自动消失，不一直占着地方
   useEffect(() => {
@@ -110,9 +130,11 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
     const coverId = pickedPlan.steps[0].personId;
     let title = `${label(person, leave.dayIndex)} ${leaveName}（方案 ${leave.picked + 1}，${pickedPlan.steps.length} 步）`;
     if (needReturn) title += pickedReturn ? `，${shortDate(pickedReturn.date)} 还班` : '，待还班';
+    if (pickedPlan.swaps.length > 0) title += `，跨天换班 ${pickedPlan.swaps.map((w) => shortDate(w.date)).join('、')}`;
+    const leaveRuleWarns = checkLeaveRules(data, leaveTargetShift, view.dates[leave.dayIndex]).soft;
     commitChange('leave', title, [...pickedPlan.changes, ...(pickedReturn?.changes ?? [])], {
       note: leave.note,
-      warnings: [...pickedPlan.warnings, ...(pickedReturn?.warnings ?? [])],
+      warnings: [...leaveRuleWarns, ...pickedPlan.warnings, ...(pickedReturn?.warnings ?? [])],
       leave: {
         personId: leave.personId,
         date: view.dates[leave.dayIndex],
@@ -127,7 +149,17 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
     setToast(`已执行：${title}，记为 1 条修改`);
   };
 
-  const groups = view.groups.filter((g) => levelFilter === 'all' || g.level.id === levelFilter);
+  // 冻结（长假）的人默认不显示在排班表里
+  const frozenPeople = view.roundPeople.filter((p) => p.status === 'frozen');
+  const frozenPending = frozenPeople
+    .map((p) => ({ person: p, count: pendingLongLeaveShifts(data, p.id, view.cells, view.dates) }))
+    .filter((x) => x.count > 0);
+  const shownGroups = view.groups
+    .map((g) => ({ ...g, people: showFrozen ? g.people : g.people.filter((p) => p.status !== 'frozen') }))
+    .filter((g) => g.people.length > 0);
+  const rowNo = new Map(shownGroups.flatMap((g) => g.people).map((p, i) => [p.id, i + 1]));
+  const groups = shownGroups.filter((g) => levelFilter === 'all' || g.level.id === levelFilter);
+  const longLeavePerson = longLeaveFor ? view.peopleById.get(longLeaveFor) ?? null : null;
   const gridStyle = { '--days': view.dates.length } as CSSProperties;
   const leavePerson = leave ? view.peopleById.get(leave.personId) : null;
   // 撤销等操作可能让申请人当天已经没有班了，这时就不再显示方案浮窗
@@ -137,6 +169,7 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
   const modifiedPeople = new Set(Array.from(view.modified).map((k) => k.split('|')[0]));
   const lastIdx = lastAppliedIndex(view.changes);
   const latestKeys = new Set(lastIdx >= 0 ? view.changes[lastIdx].changes.map((c) => cellKey(c.personId, c.date)) : []);
+  const latestPeople = new Set(Array.from(latestKeys).map((k) => k.split('|')[0]));
   const visibleGroups = groups
     .map((g) => ({ ...g, people: onlyModifiedPeople ? g.people.filter((p) => modifiedPeople.has(p.id)) : g.people }))
     .filter((g) => g.people.length > 0);
@@ -161,6 +194,19 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
         <button className={'chip mark' + (onlyModified ? ' on' : '')} onClick={() => setOnlyModified(!onlyModified)} aria-pressed={onlyModified}>
           淡化没改的格子
         </button>
+        <button
+          className={'chip mark' + (showAllMarks ? ' on' : '')}
+          onClick={() => setShowAllMarks(!showAllMarks)}
+          aria-pressed={showAllMarks}
+          title="默认只有最近一次操作的格子有底色；打开后本轮所有改动都上底色"
+        >
+          全部改动底色
+        </button>
+        {frozenPeople.length > 0 && (
+          <button className={'chip' + (showFrozen ? ' on' : '')} onClick={() => setShowFrozen(!showFrozen)} aria-pressed={showFrozen}>
+            显示冻结人员（{frozenPeople.length}）
+          </button>
+        )}
         <span className="toolbar-sep" />
         <button className="stat-button" onClick={() => setShowViolations(!showViolations)} title="点开看具体是哪些人、哪几天">
           违规 <b style={{ color: view.hardCount > 0 ? 'var(--danger)' : '#15803d' }}>{view.hardCount}</b>　提示 <b style={{ color: '#b45309' }}>{view.softCount}</b>
@@ -172,6 +218,17 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
         <span className="legend-item"><span className="swatch" style={{ outline: '2px solid #1b2430', outlineOffset: -2 }} />最近一次</span>
         <span className="legend-item"><span className="swatch k-empty" />空白格</span>
       </div>
+
+      {frozenPending.length > 0 && (
+        <div className="menu-note" style={{ margin: '0 0 6px', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', color: '#7a3e00', background: '#fff7ed' }}>
+          <span>冻结（长假）人员本轮还有班没分出去：</span>
+          {frozenPending.map(({ person, count }) => (
+            <button key={person.id} className="btn" style={{ height: 26 }} onClick={() => setLongLeaveFor(person.id)}>
+              {person.name} {count} 个班 · 分配给调休的人…
+            </button>
+          ))}
+        </div>
+      )}
 
       <div
         className="grid"
@@ -198,8 +255,8 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
                 {levelLabel(g.level)} · {g.people.length} 人
               </div>
               {g.people.map((person) => (
-                <div key={person.id} className={'grid-row' + (modifiedPeople.has(person.id) ? ' row-modified' : '')}>
-                  <div className="fx">{view.rowNumber.get(person.id)}</div>
+                <div key={person.id} className={'grid-row' + ((showAllMarks ? modifiedPeople : latestPeople).has(person.id) ? ' row-modified' : '')}>
+                  <div className="fx">{rowNo.get(person.id)}</div>
                   <div className="fx name" style={g.level.nameColor ? { color: g.level.nameColor } : undefined} title={levelLabel(g.level)}>
                     {person.name}
                     {person.status !== 'active' && <span className="person-tag">{person.status === 'noRotate' ? '锁行' : '冻结'}</span>}
@@ -210,7 +267,9 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
                     const shift = view.shiftOfCell(value);
                     const text = describeCell(value, view.shiftsById);
                     const isModified = view.modified.has(key);
-                    const role = isModified ? view.roles[key] : undefined;
+                    // 底色只标最近一次操作（打开“显示全部改动底色”时标出本轮所有改动）
+                    const marked = isModified && (showAllMarks || latestKeys.has(key));
+                    const role = marked ? view.roles[key] : undefined;
                     const previewText = preview.get(key);
                     const isOpen = openCell?.personId === person.id && openCell.dayIndex === dayIndex;
                     const isLeaveSource = leave?.personId === person.id && leave.dayIndex === dayIndex;
@@ -218,12 +277,12 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
                     let cls = 'cell ';
                     if (previewText) {
                       cls += 's-preview';
-                    } else if (isModified) {
+                    } else if (marked) {
                       // 改过的格子整格上色，一眼能看出谁被调整了
                       cls += role === 'requester' ? 's-requester' : role === 'cover' ? 's-cover' : 's-mod-manual';
                     } else {
                       cls += value === null ? 'k-empty' : shift ? 'k-' + shift.category : 'k-custom';
-                      if (onlyModified) cls += ' s-dim';
+                      if (onlyModified && !isModified) cls += ' s-dim';
                     }
                     const cellVs = view.cellViolations.get(key);
                     if (cellVs && !previewText) cls += cellVs.some((v) => v.severity === 'hard') ? ' v-hard' : ' v-soft';
@@ -331,6 +390,8 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
           </button>
         </div>
       )}
+
+      {longLeavePerson && <LongLeaveDialog data={data} view={view} person={longLeavePerson} onClose={() => setLongLeaveFor(null)} />}
 
       {leave && leavePerson && leaveTarget && planResult && (
         <PlanPanel

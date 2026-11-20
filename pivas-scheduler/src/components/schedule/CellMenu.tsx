@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { shortDate, weekdayName } from '../../domain/dates';
 import { canPersonWork, leaveBlockedReason } from '../../domain/rules';
-import { checkChanges, violationText } from '../../domain/rulesEngine';
+import { checkChanges, checkLeaveRules, violationText } from '../../domain/rulesEngine';
 import { cellHistory, describeCell } from '../../domain/schedule';
 import type { AppData, Person, ShiftType } from '../../domain/types';
 import { cellKey } from '../../domain/types';
@@ -57,7 +57,9 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
   const changedTimes = history.length - 1;
 
   const leaveShifts = data.shifts.filter((s) => s.category === 'leave').sort((a, b) => a.order - b.order);
-  const leaveWhy = leaveBlockedReason(current);
+  const leaveRules = checkLeaveRules(data, current, date);
+  // 先看班次本身能不能调休，再看规则页里的“周末不能调休”“3-4~3-7 不能调休”等
+  const leaveWhy = leaveBlockedReason(current) || leaveRules.hard.join('；');
 
   // 只列出这个人按级别能上的班次；违反拦截规则的置灰并说明原因，违反提示规则的可以选但标出来
   const choices = data.shifts
@@ -125,6 +127,7 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
         ))}
       </div>
       {leaveWhy && <div className="menu-note">{leaveWhy}</div>}
+      {!leaveWhy && leaveRules.soft.length > 0 && <div className="menu-note" style={{ color: 'var(--warn)' }}>提示：{leaveRules.soft.join('；')}</div>}
 
       <div className="menu-section">换成其他班次（只列出这个级别能上的）</div>
       <div className="menu-row">

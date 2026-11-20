@@ -41,7 +41,7 @@ export async function buildScheduleWorkbook(data: AppData, options: ExportOption
   const peopleById = new Map(data.people.map((p) => [p.id, p]));
   const people: Person[] = (round.personIds ?? [...data.people].sort((a, b) => a.order - b.order).map((p) => p.id))
     .map((id) => peopleById.get(id))
-    .filter((p): p is Person => !!p);
+    .filter((p): p is Person => !!p && p.status !== 'frozen'); // 冻结（长假）的人不出现在排班表里
 
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('排班表', { views: [{ state: 'frozen', xSplit: 1, ySplit: 3 }] });

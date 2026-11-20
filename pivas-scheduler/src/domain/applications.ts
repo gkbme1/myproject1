@@ -1,7 +1,7 @@
 import { addDays, roundDates, shortDate } from './dates';
 import { findLeavePlans, findReturnOptions } from './plans';
 import { leaveBlockedReason } from './rules';
-import { buildRuleContext } from './rulesEngine';
+import { buildRuleContext, checkLeaveRules } from './rulesEngine';
 import { makeChangeSet, newId } from './schedule';
 import { sortedRounds } from './rounds';
 import type { AppData, DateStr, LeaveApplication, PersonId } from './types';
@@ -75,6 +75,11 @@ export function processApplications(data: AppData, roundId: string): ProcessResu
       reject(app, `${shortDate(app.date)} ${target?.name ?? '空白'}：${blocked}`);
       continue;
     }
+    const leaveRules = checkLeaveRules(cur, target, app.date);
+    if (leaveRules.hard.length > 0) {
+      reject(app, `${shortDate(app.date)} ${target?.name ?? ''}：${leaveRules.hard.join('；')}`);
+      continue;
+    }
 
     const result = findLeavePlans({ ctx, requesterId: app.personId, dayIndex, leaveShiftId });
     if (result.plans.length === 0) {
@@ -101,14 +106,17 @@ export function processApplications(data: AppData, roundId: string): ProcessResu
     const steps = plan.steps
       .map((s) => `${nameOf(s.personId)}（${s.fromLabel}）接${nameOf(s.takesFromPersonId)}的 ${ctx.shiftsById.get(s.takesShiftId)?.name}`)
       .join('，');
-    const summary = steps + (returnOption ? `；${shortDate(returnOption.date)} 还班` : '');
+    const swaps = plan.swaps
+      .map((w) => `${shortDate(w.date)} ${nameOf(w.personId)}与${nameOf(w.partnerId)}互换 ${ctx.shiftsById.get(w.shiftId)?.name}/${ctx.shiftsById.get(w.otherShiftId)?.name}`)
+      .join('，');
+    const summary = steps + (swaps ? `；跨天换班：${swaps}` : '') + (returnOption ? `；${shortDate(returnOption.date)} 还班` : '');
     let title = `${person.name} ${shortDate(app.date)} 调休（申请表自动安排，${plan.steps.length} 步）`;
     if (returnOption) title += `，${shortDate(returnOption.date)} 还班`;
 
     const cs = makeChangeSet(roundId, 'leave', title, [...plan.changes, ...(returnOption?.changes ?? [])], {
       note: app.note,
       operator: AUTO_OPERATOR,
-      warnings: [...plan.warnings, ...(returnOption?.warnings ?? [])],
+      warnings: [...leaveRules.soft, ...plan.warnings, ...(returnOption?.warnings ?? [])],
       leave: {
         personId: app.personId,
         date: app.date,

@@ -11,6 +11,7 @@ const KIND_NAMES: Record<ChangeKind, string> = {
   return: '还班',
   delete: '删除班次',
   custom: '自定义内容',
+  longLeave: '长假分配',
   import: '导入',
 };
 
@@ -20,6 +21,7 @@ const KIND_BADGE: Record<ChangeKind, string> = {
   return: 'ok',
   delete: 'red',
   custom: 'gray',
+  longLeave: 'warn',
   import: 'gray',
 };
 

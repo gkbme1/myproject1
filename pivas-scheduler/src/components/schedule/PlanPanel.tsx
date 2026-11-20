@@ -94,7 +94,7 @@ export function PlanPanel(props: Props) {
         </div>
 
         {result.plans.length > 0 ? (
-          <div className="muted">找到 {result.plans.length} 个可行方案（步数少的在前）· 选中后表格里会用虚线框预览变动</div>
+          <div className="muted">找到 {result.plans.length} 个可行方案（步数少的在前）· 单击预览（表格里虚线框），<b>双击直接执行</b></div>
         ) : (
           <div className="menu-note" style={{ fontSize: 13, color: 'var(--danger)', background: '#fdecec' }}>
             没有找到可行方案：当天没有能顶这个班的人。可以先把别人的班删成空白格，再回来调休。
@@ -102,7 +102,17 @@ export function PlanPanel(props: Props) {
         )}
 
         {result.plans.map((plan, i) => (
-          <button key={i} className={'plan-card' + (i === picked ? ' on' : '')} onClick={() => props.onPick(i)}>
+          <button
+            key={i}
+            className={'plan-card' + (i === picked ? ' on' : '')}
+            onClick={() => props.onPick(i)}
+            onDoubleClick={() => {
+              // 第一下单击已经选中了这个方案，双击直接执行，不用再去底下点确认
+              if (i === picked) props.onConfirm();
+              else props.onPick(i);
+            }}
+            title="双击直接执行这个方案"
+          >
             <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <strong style={{ fontSize: 14 }}>方案 {i + 1}</strong>
               <span className="badge gray">{plan.steps.length} 步</span>
@@ -121,6 +131,16 @@ export function PlanPanel(props: Props) {
                 </span>
               </span>
             ))}
+            {plan.swaps.map((w, k) => (
+              <span key={'w' + k} className="plan-step" style={{ color: '#7a3e00' }}>
+                <span className="badge warn">跨天换班</span>
+                <span>
+                  {shortDate(w.date)} {weekdayName(w.date)}：{nameOf(w.personId)} <b>{view.shiftsById.get(w.shiftId)?.name}</b>→{view.shiftsById.get(w.otherShiftId)?.name}，
+                  {nameOf(w.partnerId)} {view.shiftsById.get(w.otherShiftId)?.name}→<b>{view.shiftsById.get(w.shiftId)?.name}</b>（一进一出）
+                </span>
+              </span>
+            ))}
+            {plan.usesRest && <span style={{ fontSize: 12, color: 'var(--warn)' }}>这个方案动了当天“休”的人</span>}
             {plan.warnings.length > 0 && <span style={{ fontSize: 12, color: 'var(--warn)' }}>提示（不拦截）：{plan.warnings.join('；')}</span>}
           </button>
         ))}

@@ -11,8 +11,7 @@ export const DEFAULT_RULES: RuleConfig[] = [
   { id: 'restAfterNight', type: 'restAfterNight', enabled: true, severity: 'hard' },
   { id: 'bangyeSunday', type: 'noShiftOnWeekday', enabled: true, severity: 'hard', shift: '帮夜', weekdays: [0] },
   { id: 'limit34567', type: 'roundGroupLimit', enabled: true, severity: 'hard', shifts: ['3-4', '3-5', '3-6', '3-7'], max: 2 },
-  { id: 'limitA', type: 'roundGroupLimit', enabled: true, severity: 'soft', shifts: ['A'], max: 3 },
-  { id: 'limitT', type: 'roundGroupLimit', enabled: true, severity: 'soft', shifts: ['T'], max: 3 },
+  { id: 'limitAT', type: 'comboLimit', enabled: true, severity: 'hard', items: [{ shift: 'A', max: 3 }, { shift: 'T', max: 3 }], totalMax: 5 },
   { id: 'nightWeek', type: 'nightWholeWeek', enabled: true, severity: 'soft', shifts: ['夜1', '夜2'] },
   { id: 'restDays', type: 'minRestDays', enabled: true, severity: 'soft', normal: 4, withShift: '帮夜', withShiftDays: 5 },
   { id: 'count3-1', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '3-1', min: 2, max: 2 },
@@ -25,12 +24,92 @@ export const DEFAULT_RULES: RuleConfig[] = [
   { id: 'count2(6)', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '2(6)', min: 0, max: 1 },
   { id: 'count3-2', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '3-2', min: 0, max: 1 },
   { id: '3(10)alternate', type: 'noConsecutiveShift', enabled: true, severity: 'soft', shift: '3(10)' },
+  { id: 'noLeaveWeekend', type: 'noLeaveOnWeekday', enabled: true, severity: 'hard', weekdays: [6, 0] },
+  { id: 'noLeave34567', type: 'noLeaveShift', enabled: true, severity: 'hard', shifts: ['3-4', '3-5', '3-6', '3-7'] },
+  { id: 'balanceSwap', type: 'balanceSwap', enabled: true, severity: 'hard', shifts: ['A', 'T', '3-4', '3-5', '3-6', '3-7', '3-8'] },
+  { id: 'lockRest', type: 'lockRest', enabled: true, severity: 'hard' },
 ];
+
+// 只影响调休联动、本身不检查排班表的规则：规则页里不显示“拦截 / 只提示”
+export const BEHAVIOR_RULE_TYPES: RuleConfig['type'][] = ['balanceSwap', 'lockRest'];
+
+const norm = (name: string) => name.replace(/\s+/g, '');
 
 const WEEKDAY_NAMES = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
+// 读取规则，并把老版本存下来的规则升级成新写法：
+// - 原来分开的“A 每轮最多 3 个”“T 每轮最多 3 个”合并成一条 A≤3、T≤3、A+T≤5，避免 A+T 排到 6 个
+// - 新版本新增的默认规则（老数据里没有的）自动加上
 export function getRules(data: AppData): RuleConfig[] {
-  return data.rules ?? DEFAULT_RULES;
+  if (!data.rules) return DEFAULT_RULES;
+  return upgradeRules(data.rules);
+}
+
+export function upgradeRules(saved: RuleConfig[]): RuleConfig[] {
+  let rules = [...saved];
+  const ids = new Set(rules.map((r) => r.id));
+  if (!ids.has('limitAT') && (ids.has('limitA') || ids.has('limitT'))) {
+    const old = (id: string) => rules.find((r) => r.id === id && r.type === 'roundGroupLimit') as Extract<RuleConfig, { type: 'roundGroupLimit' }> | undefined;
+    const a = old('limitA');
+    const t = old('limitT');
+    const combo: RuleConfig = {
+      id: 'limitAT',
+      type: 'comboLimit',
+      enabled: true,
+      severity: 'hard',
+      items: [
+        { shift: 'A', max: a?.max ?? 3 },
+        { shift: 'T', max: t?.max ?? 3 },
+      ],
+      totalMax: 5,
+    };
+    const at = rules.findIndex((r) => r.id === 'limitA' || r.id === 'limitT');
+    rules = rules.filter((r) => r.id !== 'limitA' && r.id !== 'limitT');
+    rules.splice(at, 0, combo);
+    ids.add('limitAT');
+  }
+  for (const def of DEFAULT_RULES) {
+    if (!ids.has(def.id)) rules.push({ ...def });
+  }
+  return rules;
+}
+
+function enabledRule<T extends RuleConfig['type']>(data: AppData, type: T): Extract<RuleConfig, { type: T }>[] {
+  return getRules(data).filter((r): r is Extract<RuleConfig, { type: T }> => r.enabled && r.type === type);
+}
+
+// 休锁定：排好的“休”不能被拉来顶班
+export function isRestLocked(data: AppData): boolean {
+  return enabledRule(data, 'lockRest').length > 0;
+}
+
+// 需要跨天换班（一进一出）的班次名
+export function balanceShiftNames(data: AppData): Set<string> {
+  return new Set(enabledRule(data, 'balanceSwap').flatMap((r) => r.shifts.map(norm)));
+}
+
+// 数量限制类规则（每轮个数），跨天换班能把它们抵消掉
+export function limitRuleIds(data: AppData): Set<string> {
+  return new Set(getRules(data).filter((r) => r.type === 'roundGroupLimit' || r.type === 'comboLimit').map((r) => r.id));
+}
+
+export interface LeaveRuleCheck {
+  hard: string[]; // 不能申请调休的原因
+  soft: string[]; // 可以调休，但要提示
+}
+
+// 能不能在这一天、这个班次申请调休（周末不能调休、3-4~3-7 不能调休 等）
+export function checkLeaveRules(data: AppData, shift: ShiftType | null, date: DateStr): LeaveRuleCheck {
+  const out: LeaveRuleCheck = { hard: [], soft: [] };
+  const day = parseDate(date).getDay();
+  for (const rule of getRules(data)) {
+    if (!rule.enabled) continue;
+    let msg = '';
+    if (rule.type === 'noLeaveOnWeekday' && rule.weekdays.includes(day)) msg = `${WEEKDAY_NAMES[day]}不能申请调休`;
+    if (rule.type === 'noLeaveShift' && shift && rule.shifts.map(norm).includes(norm(shift.name))) msg = `${shift.name} 这一轮的班不能申请调休`;
+    if (msg) (rule.severity === 'hard' ? out.hard : out.soft).push(msg);
+  }
+  return out;
 }
 
 export function describeRule(rule: RuleConfig): string {
@@ -51,6 +130,16 @@ export function describeRule(rule: RuleConfig): string {
       return rule.min === rule.max ? `${rule.shift} 每天 ${rule.min} 人` : `${rule.shift} 每天 ${rule.min}~${rule.max} 人`;
     case 'noConsecutiveShift':
       return `${rule.shift} 上一休一，不能连着两天上`;
+    case 'comboLimit':
+      return `${rule.items.map((i) => `${i.shift}≤${i.max}`).join('，')}，${rule.items.map((i) => i.shift).join('+')}≤${rule.totalMax}（每人每轮，一起判断）`;
+    case 'noLeaveOnWeekday':
+      return `${rule.weekdays.map((w) => WEEKDAY_NAMES[w]).join('、')}不能申请调休`;
+    case 'noLeaveShift':
+      return `${rule.shifts.join('、')} 不能申请调休（数量限制照旧）`;
+    case 'balanceSwap':
+      return `跨天换班：接了 ${rule.shifts.join('、')} 的人，自动在另一天把同样的班换给对方，保证一进一出`;
+    case 'lockRest':
+      return '休锁定：排好的“休”不参与调休联动，不会被拉来顶班';
   }
 }
 
@@ -116,7 +205,6 @@ function isRest(s: ShiftType | null): boolean {
   return !!s && (s.category === 'off' || s.category === 'leave');
 }
 
-const norm = (name: string) => name.replace(/\s+/g, '');
 
 function evaluatePerson(ctx: RuleContext, rules: RuleConfig[], person: Person, cells: Record<string, CellValue>, out: Violation[]) {
   const pid = person.id;
@@ -208,8 +296,25 @@ function evaluatePerson(ctx: RuleContext, rules: RuleConfig[], person: Person, c
         }
         break;
       }
+      case 'comboLimit': {
+        const hitsOf = (name: string) => roundRow.map((s, i) => (s && norm(s.name) === norm(name) ? ctx.dates[i] : null)).filter((d): d is string => !!d);
+        const parts = rule.items.map((it) => ({ ...it, hits: hitsOf(it.shift) }));
+        const total = parts.reduce((n, p) => n + p.hits.length, 0);
+        const over = parts.filter((p) => p.hits.length > p.max);
+        const amount = over.reduce((n, p) => n + p.hits.length - p.max, 0) + Math.max(0, total - rule.totalMax);
+        if (amount > 0) {
+          const msgs = over.map((p) => `${p.shift} ${p.hits.length} 个（最多 ${p.max}）`);
+          if (total > rule.totalMax) msgs.push(`${parts.map((p) => p.shift).join('+')} 共 ${total} 个（最多 ${rule.totalMax}）`);
+          out.push({ ...base, dates: parts.flatMap((p) => p.hits).sort(), message: '本轮 ' + msgs.join('，'), group: `${rule.id}|${pid}`, amount });
+        }
+        break;
+      }
       case 'dailyHeadcount':
-        break; // 按天算，见 evaluateDaily
+      case 'noLeaveOnWeekday':
+      case 'noLeaveShift':
+      case 'balanceSwap':
+      case 'lockRest':
+        break; // 每日人数见 evaluateDaily；其余只在调休时用
     }
   }
 }

@@ -47,6 +47,9 @@ interface AppState {
   setApplicationType(id: string, leaveShiftId: string): void;
   setLeaveInitial(values: Record<string, number>): void;
   addPerson(person: Person, addToCurrentRound: boolean): void;
+  addPersonToRound(personId: string): void;
+  removePersonFromRound(personId: string): void;
+  deletePerson(personId: string): void;
   setRoundPersonOrder(personIds: string[]): void;
   restoreData(data: AppData): void;
   undo(): void;
@@ -55,6 +58,29 @@ interface AppState {
   updateShift(shiftId: ShiftId, patch: Partial<ShiftType>): void;
   addShift(shift: ShiftType): void;
   updatePerson(personId: string, patch: Partial<Person>): void;
+}
+
+// 本轮排班表里的人员顺序；老数据没有记录时按人员列表补出来再改
+function withRoundPeople(data: AppData, fn: (ids: string[]) => string[]): AppData {
+  return {
+    ...data,
+    rounds: data.rounds.map((r) => {
+      if (r.id !== data.currentRoundId) return r;
+      const ids = r.personIds ?? [...data.people].sort((a, b) => a.order - b.order).map((p) => p.id);
+      return { ...r, personIds: fn(ids) };
+    }),
+  };
+}
+
+// 新人排在本轮同级别最后一个人的后面（序号连续），这个级别还没人时排在最后
+function insertByLevel(data: AppData, ids: string[], personId: string): string[] {
+  const levelId = data.people.find((p) => p.id === personId)?.levelId;
+  const rest = ids.filter((id) => id !== personId);
+  let at = -1;
+  rest.forEach((id, i) => {
+    if (data.people.find((p) => p.id === id)?.levelId === levelId) at = i;
+  });
+  return at < 0 ? [...rest, personId] : [...rest.slice(0, at + 1), personId, ...rest.slice(at + 1)];
 }
 
 const SAVE_DELAY_MS = 300;
@@ -208,13 +234,28 @@ export const useAppStore = create<AppState>((set, get) => {
       updateData((data) => ({ ...data, leaveInitial: { ...data.leaveInitial, ...values } }));
     },
     addPerson(person, addToCurrentRound) {
-      updateData((data) => ({
-        ...data,
-        people: [...data.people, person],
-        rounds: addToCurrentRound
-          ? data.rounds.map((r) => (r.id === data.currentRoundId && r.personIds ? { ...r, personIds: [...r.personIds, person.id] } : r))
-          : data.rounds,
-      }));
+      updateData((data) => {
+        const next = { ...data, people: [...data.people, person] };
+        return addToCurrentRound ? withRoundPeople(next, (ids) => insertByLevel(next, ids, person.id)) : next;
+      });
+    },
+    addPersonToRound(personId) {
+      updateData((data) => withRoundPeople(data, (ids) => (ids.includes(personId) ? ids : insertByLevel(data, ids, personId))));
+    },
+    removePersonFromRound(personId) {
+      updateData((data) => withRoundPeople(data, (ids) => ids.filter((id) => id !== personId)));
+    },
+    deletePerson(personId) {
+      updateData((data) => {
+        const { [personId]: _removed, ...leaveInitial } = data.leaveInitial ?? {};
+        return {
+          ...data,
+          people: data.people.filter((p) => p.id !== personId),
+          rounds: data.rounds.map((r) => (r.personIds ? { ...r, personIds: r.personIds.filter((id) => id !== personId) } : r)),
+          leaveApplications: (data.leaveApplications ?? []).filter((a) => a.personId !== personId),
+          leaveInitial,
+        };
+      });
     },
     setRoundPersonOrder(personIds) {
       updateData((data) => ({

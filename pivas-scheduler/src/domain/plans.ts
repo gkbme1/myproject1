@@ -1,6 +1,6 @@
 import { canPersonWork } from './rules';
 import type { RuleContext, Violation } from './rulesEngine';
-import { applyChangesToCells, checkChanges, isWork } from './rulesEngine';
+import { applyChangesToCells, balanceShiftNames, checkChanges, isRestLocked, isWork, limitRuleIds } from './rulesEngine';
 import type { CellChange, CellValue, DateStr, Person, PersonId, ShiftId, ShiftType } from './types';
 import { cellKey } from './types';
 
@@ -17,10 +17,21 @@ export interface PlanStep {
   takesFromPersonId: PersonId;
 }
 
+// 跨天换班：接了有数量限制的班（A、T、3-4…）的人，在另一天把同样的班换给让出这个班的人，一进一出
+export interface SwapInfo {
+  date: DateStr;
+  personId: PersonId; // 接班的人：这一天 shiftId → otherShiftId
+  partnerId: PersonId; // 让班的人：这一天 otherShiftId → shiftId
+  shiftId: ShiftId; // 被换回去的数量限制班次
+  otherShiftId: ShiftId;
+}
+
 export interface LeavePlan {
   steps: PlanStep[];
-  changes: CellChange[];
+  changes: CellChange[]; // 包括跨天换班的格子
   warnings: string[]; // 只提示的规则
+  swaps: SwapInfo[];
+  usesRest: boolean; // 链条最后是把当天“休”的人拉来顶班
 }
 
 export interface ExcludedCandidate {
@@ -55,6 +66,63 @@ interface SearchOptions {
   dayIndex: number;
   leaveShiftId: ShiftId;
   maxSteps?: number;
+  allowRest?: boolean; // 不管“休锁定”规则，也可以拉当天休息的人顶班（长假分配找不到人时用）
+  requesterTo?: CellValue; // 申请人那一格改成什么，默认是 leaveShiftId
+}
+
+const MAX_SWAP_CHECKS = 8;
+
+// 给链条里的一步找跨天换班：mover 在另一天也上着 shift，partner 那天上一个能互换的普通班，两人互换
+function findBalanceSwap(
+  ctx: RuleContext,
+  changes: CellChange[],
+  mover: Person,
+  partner: Person,
+  shift: ShiftType,
+  leaveDate: DateStr,
+  balanceNames: Set<string>,
+): { swap: SwapInfo; changes: CellChange[]; soft: number } | null {
+  const cells = applyChangesToCells(ctx.cells, changes);
+  const touched = new Set(changes.map((c) => cellKey(c.personId, c.date)));
+  const shiftAt = (pid: string, d: DateStr) => {
+    const v = cells[cellKey(pid, d)];
+    return v && 'shiftId' in v ? ctx.shiftsById.get(v.shiftId) ?? null : null;
+  };
+  const dist = (d: string) => Math.abs(new Date(d).getTime() - new Date(leaveDate).getTime());
+  const candidates = ctx.dates
+    .filter((d) => d !== leaveDate && !touched.has(cellKey(mover.id, d)) && !touched.has(cellKey(partner.id, d)))
+    .filter((d) => shiftAt(mover.id, d)?.id === shift.id)
+    .filter((d) => {
+      const other = shiftAt(partner.id, d);
+      return (
+        !!other &&
+        isWork(other) &&
+        other.category !== 'night' &&
+        other.category !== 'fixedGroup' &&
+        !balanceNames.has(other.name.replace(/\s+/g, '')) &&
+        !canPersonWork(mover, other) &&
+        !canPersonWork(partner, shift)
+      );
+    })
+    .sort((a, b) => dist(a) - dist(b));
+
+  let best: { swap: SwapInfo; changes: CellChange[]; soft: number } | null = null;
+  for (const d of candidates.slice(0, MAX_SWAP_CHECKS)) {
+    const other = shiftAt(partner.id, d)!;
+    const swapChanges: CellChange[] = [
+      { personId: mover.id, date: d, from: cells[cellKey(mover.id, d)] ?? null, to: { shiftId: other.id }, role: 'cover' },
+      { personId: partner.id, date: d, from: cells[cellKey(partner.id, d)] ?? null, to: { shiftId: shift.id }, role: 'cover' },
+    ];
+    const all = [...changes, ...swapChanges];
+    const result = checkChanges(ctx, all);
+    // 只看这两个人：链条里其他步骤的问题由它们自己的换班解决
+    const mine = (v: { personId: string | null }) => v.personId === mover.id || v.personId === partner.id;
+    if (result.hard.some(mine)) continue;
+    const soft = result.soft.filter(mine).length;
+    if (!best || soft < best.soft) best = { swap: { date: d, personId: mover.id, partnerId: partner.id, shiftId: shift.id, otherShiftId: other.id }, changes: swapChanges, soft };
+    if (soft === 0) break;
+  }
+  return best;
 }
 
 // 当前排班里这个人当天能不能被拉进链条：能接 target 吗（只看级别和人员特例）
@@ -88,7 +156,7 @@ export function findLeavePlans(opts: SearchOptions): PlanSearchResult {
   // 否则同一个人会被重复调度，两个方案互相覆盖
   const lockedBy = new Map<PersonId, string>();
   for (const cs of ctx.data.changes) {
-    if (cs.undone || cs.kind !== 'leave' || cs.roundId !== ctx.round.id) continue;
+    if (cs.undone || (cs.kind !== 'leave' && cs.kind !== 'longLeave') || cs.roundId !== ctx.round.id) continue;
     for (const ch of cs.changes) {
       if (ch.date === date && ch.personId !== requesterId) lockedBy.set(ch.personId, cs.title);
     }
@@ -101,12 +169,17 @@ export function findLeavePlans(opts: SearchOptions): PlanSearchResult {
     if (v === null) return 0;
     return shiftOf(p.id)?.category === 'leave' ? 1 : 2;
   };
+  // “休锁定”规则打开时，排好的休不参与联动
+  const restAllowed = opts.allowRest || !isRestLocked(ctx.data);
   const freePeople = others.filter((p) => {
     const v = valueOf(p.id);
     if (v === null) return true;
     const c = shiftOf(p.id)?.category;
-    return c === 'leave' || c === 'off';
+    return c === 'leave' || (c === 'off' && restAllowed);
   });
+  const balanceNames = balanceShiftNames(ctx.data);
+  const isBalance = (s: ShiftType) => balanceNames.has(s.name.replace(/\s+/g, ''));
+  const limitIds = limitRuleIds(ctx.data);
   // 链条中间：当天在上班，而且自己的班允许被换走（夜班、3(10)、需还班的班不参与联动）
   const workingPeople = others.filter((p) => {
     const s = shiftOf(p.id);
@@ -124,7 +197,7 @@ export function findLeavePlans(opts: SearchOptions): PlanSearchResult {
     personId: requesterId,
     date,
     from: valueOf(requesterId),
-    to: { shiftId: leaveShiftId },
+    to: opts.requesterTo !== undefined ? opts.requesterTo : { shiftId: leaveShiftId },
     role: 'requester',
   };
 
@@ -164,16 +237,31 @@ export function findLeavePlans(opts: SearchOptions): PlanSearchResult {
           if (step === 1) exclude(f.id, `${f.name} 接 ${need.name}：${why}`);
           continue;
         }
-        const changes: CellChange[] = [...partial.changes, { personId: f.id, date, from: valueOf(f.id), to: { shiftId: need.id }, role: 'cover' }];
+        let changes: CellChange[] = [...partial.changes, { personId: f.id, date, from: valueOf(f.id), to: { shiftId: need.id }, role: 'cover' }];
+        const movers = [...partial.chain.slice(1), f];
+        // 跨天换班：每个接了数量限制班次的人，在另一天把同样的班换回给让班的人
+        const swaps: SwapInfo[] = [];
+        const swapNotes: string[] = [];
+        movers.forEach((m, k) => {
+          const taken = partial.ownShifts[k];
+          if (!isBalance(taken)) return;
+          checks++;
+          const sw = findBalanceSwap(ctx, changes, m, partial.chain[k], taken, date, balanceNames);
+          if (sw) {
+            swaps.push(sw.swap);
+            changes = [...changes, ...sw.changes];
+          } else {
+            swapNotes.push(`${m.name}：找不到能互换 ${taken.name} 的日期，本轮 ${taken.name} 多 1 个`);
+          }
+        });
         checks++;
         const result = checkChanges(ctx, changes);
         if (result.hard.length > 0) {
           if (step === 1) exclude(f.id, `${f.name} 接 ${need.name}：${firstReason(result.hard)}`);
           continue;
         }
-        const movers = [...partial.chain.slice(1), f];
         found.push({
-          rank: [step, result.soft.length > 0 ? 1 : 0, endRank(f), levelRank(f), ...partial.ownShifts.slice(1).map((s) => CATEGORY_RANK[s.category] ?? 2), ...movers.map(levelRank)],
+          rank: [step, result.soft.length + swapNotes.length > 0 ? 1 : 0, endRank(f), levelRank(f), ...partial.ownShifts.slice(1).map((s) => CATEGORY_RANK[s.category] ?? 2), ...movers.map(levelRank)],
           steps: [
             ...partial.chain.slice(1).map((p, i) => ({
               personId: p.id,
@@ -184,7 +272,9 @@ export function findLeavePlans(opts: SearchOptions): PlanSearchResult {
             { personId: f.id, fromLabel: freeLabel(f), takesShiftId: need.id, takesFromPersonId: prevPerson.id },
           ],
           changes,
-          warnings: warningsOf(result.soft),
+          warnings: [...swapNotes, ...warningsOf(result.soft)],
+          swaps,
+          usesRest: shiftOf(f.id)?.category === 'off',
         });
       }
 
@@ -199,8 +289,10 @@ export function findLeavePlans(opts: SearchOptions): PlanSearchResult {
         // 只检查这个人自己：他换班之后有没有违规。当天人数要等链条闭合才算数
         checks++;
         const result = checkChanges({ ...ctx, cells: applyChangesToCells(ctx.cells, partial.changes) }, [changes[changes.length - 1]]);
-        if (result.hard.some((v) => v.personId === w.id)) {
-          if (step === 1) exclude(w.id, `${w.name} 接 ${need.name}：${firstReason(result.hard.filter((v) => v.personId === w.id))}`);
+        // 数量限制班次超出的，链条闭合时会用跨天换班抵消，这里先不拦
+        const blocking = result.hard.filter((v) => v.personId === w.id && !(isBalance(need) && limitIds.has(v.ruleId)));
+        if (blocking.length > 0) {
+          if (step === 1) exclude(w.id, `${w.name} 接 ${need.name}：${firstReason(blocking)}`);
           continue;
         }
         next.push({ chain: [...partial.chain, w], ownShifts: [...partial.ownShifts, own], changes });
@@ -219,7 +311,7 @@ export function findLeavePlans(opts: SearchOptions): PlanSearchResult {
     return 0;
   });
 
-  return { plans: found.slice(0, MAX_PLANS).map(({ steps, changes, warnings }) => ({ steps, changes, warnings })), excluded };
+  return { plans: found.slice(0, MAX_PLANS).map(({ rank: _rank, ...plan }) => plan), excluded };
 }
 
 export interface ReturnOption {
