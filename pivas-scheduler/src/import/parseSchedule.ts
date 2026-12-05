@@ -79,7 +79,9 @@ export function parseScheduleSheet(sheet: RawSheet, today: Date = new Date()): I
   dateCols.forEach((c, i) => {
     const md = parseMonthDay(header[c].text);
     const expected = parseDate(addDays(startDate, i));
-    if (md && (md.month !== expected.getMonth() + 1 || md.day !== expected.getDate())) {
+    // Excel 里把 11.30 存成数字时会变成 11.3，末尾的 0 丢了，不算写错
+    const droppedZero = md && md.month === expected.getMonth() + 1 && md.day * 10 === expected.getDate();
+    if (md && !droppedZero && (md.month !== expected.getMonth() + 1 || md.day !== expected.getDate())) {
       warnings.push(`表头第 ${i + 1} 天写的是 ${header[c].text}，按连续日期应该是 ${expected.getMonth() + 1}.${expected.getDate()}，已按连续日期导入`);
     }
   });

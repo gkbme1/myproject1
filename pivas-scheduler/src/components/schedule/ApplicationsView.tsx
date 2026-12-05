@@ -22,7 +22,7 @@ export function ApplicationsView({ data }: { data: AppData }) {
 
   const peopleById = new Map(data.people.map((p) => [p.id, p]));
   const shiftsById = new Map(data.shifts.map((s) => [s.id, s]));
-  const leaveShifts = data.shifts.filter((s) => s.category === 'leave').sort((a, b) => a.order - b.order);
+  const leaveShifts = data.shifts.filter((s) => s.category === 'leave' && !s.deleted).sort((a, b) => a.order - b.order);
   const levels = [...data.levels].sort((a, b) => a.order - b.order);
   const order = new Map(apps.map((a, i) => [a.id, i + 1]));
   const person = data.people.find((p) => p.name === name.trim());

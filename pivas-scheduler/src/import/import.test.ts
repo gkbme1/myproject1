@@ -92,7 +92,8 @@ describe('Excel 导入', () => {
   it('班次名识别', () => {
     const names = shiftNameSet(createDefaultShifts());
     expect(classifyText('3 - 4', names)).toEqual({ kind: 'shift', shiftName: '3-4', keepText: false });
-    expect(classifyText('3（10）', names)).toEqual({ kind: 'shift', shiftName: '3(10)', keepText: false });
+    expect(classifyText('3（8）', names)).toEqual({ kind: 'shift', shiftName: '3-8', keepText: false });
+    expect(classifyText('3—8', names)).toEqual({ kind: 'shift', shiftName: '3-8', keepText: false });
     expect(classifyText('调休余', names)).toEqual({ kind: 'shift', shiftName: '调休', keepText: true });
     expect(classifyText('补端毛', names)).toEqual({ kind: 'shift', shiftName: '补端午', keepText: true });
     expect(classifyText('', names)).toEqual({ kind: 'empty' });

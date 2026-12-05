@@ -109,6 +109,14 @@ export function RulesPage({ data }: { data: AppData }) {
         );
       case 'noLeaveOnWeekday':
         return weekdayPicker(rule, '不能调休的日子');
+      case 'dailyHeadcountEach':
+        return (
+          <>
+            {list(rule, 'shifts', '班次')}
+            {num(rule, 'min', '每天最少')}
+            {num(rule, 'max', '最多')}
+          </>
+        );
       case 'noLeaveShift':
       case 'balanceSwap':
         return list(rule, 'shifts', '班次');

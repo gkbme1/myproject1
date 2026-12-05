@@ -16,14 +16,25 @@ export const DEFAULT_RULES: RuleConfig[] = [
   { id: 'restDays', type: 'minRestDays', enabled: true, severity: 'soft', normal: 4, withShift: '帮夜', withShiftDays: 5 },
   { id: 'count3-1', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '3-1', min: 2, max: 2 },
   { id: 'count3-3', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '3-3', min: 2, max: 2 },
-  { id: 'count3(10)', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '3(10)', min: 2, max: 2 },
+  { id: 'count3-8', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '3-8', min: 2, max: 2 },
   { id: 'count3', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '3', min: 1, max: 3 },
   { id: 'count2(3)', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '2(3)', min: 0, max: 1 },
   { id: 'count2(4)', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '2(4)', min: 0, max: 1 },
   { id: 'count2(5)', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '2(5)', min: 0, max: 1 },
   { id: 'count2(6)', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '2(6)', min: 0, max: 1 },
   { id: 'count3-2', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '3-2', min: 0, max: 1 },
-  { id: '3(10)alternate', type: 'noConsecutiveShift', enabled: true, severity: 'soft', shift: '3(10)' },
+  { id: 'count4-5', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '4-5', min: 1, max: 1 },
+  {
+    id: 'countEach0-1',
+    type: 'dailyHeadcountEach',
+    enabled: true,
+    severity: 'soft',
+    shifts: ['2(1)', '2(2)', '3*', '3*-1', '4-1', '4-2', '4-3', '4-4', 'Z', 'A', 'B', 'C', 'D', 'T'],
+    min: 0,
+    max: 1,
+  },
+  { id: 'limit3-8', type: 'roundGroupLimit', enabled: true, severity: 'hard', shifts: ['3-8'], max: 1 },
+  { id: 'noWeekend3-2', type: 'noShiftOnWeekday', enabled: true, severity: 'hard', shift: '3-2', weekdays: [6, 0] },
   { id: 'noLeaveWeekend', type: 'noLeaveOnWeekday', enabled: true, severity: 'hard', weekdays: [6, 0] },
   { id: 'noLeave34567', type: 'noLeaveShift', enabled: true, severity: 'hard', shifts: ['3-4', '3-5', '3-6', '3-7'] },
   { id: 'balanceSwap', type: 'balanceSwap', enabled: true, severity: 'hard', shifts: ['A', 'T', '3-4', '3-5', '3-6', '3-7', '3-8'] },
@@ -44,6 +55,8 @@ export function getRules(data: AppData): RuleConfig[] {
   if (!data.rules) return DEFAULT_RULES;
   return upgradeRules(data.rules);
 }
+
+const REMOVED_RULE_IDS = ['count3(10)', '3(10)alternate'];
 
 export function upgradeRules(saved: RuleConfig[]): RuleConfig[] {
   let rules = [...saved];
@@ -68,6 +81,8 @@ export function upgradeRules(saved: RuleConfig[]): RuleConfig[] {
     rules.splice(at, 0, combo);
     ids.add('limitAT');
   }
+  // 3(10) 班次已删除，它的规则一起去掉（3-8 的规则由下面补上）
+  rules = rules.filter((r) => !REMOVED_RULE_IDS.includes(r.id));
   for (const def of DEFAULT_RULES) {
     if (!ids.has(def.id)) rules.push({ ...def });
   }
@@ -86,6 +101,11 @@ export function isRestLocked(data: AppData): boolean {
 // 需要跨天换班（一进一出）的班次名
 export function balanceShiftNames(data: AppData): Set<string> {
   return new Set(enabledRule(data, 'balanceSwap').flatMap((r) => r.shifts.map(norm)));
+}
+
+// 不能申请调休的班次（拦截的“不能调休”规则）：这些班也不在联动里被换走
+export function noLeaveShiftNames(data: AppData): Set<string> {
+  return new Set(enabledRule(data, 'noLeaveShift').filter((r) => r.severity === 'hard').flatMap((r) => r.shifts.map(norm)));
 }
 
 // 数量限制类规则（每轮个数），跨天换班能把它们抵消掉
@@ -128,6 +148,8 @@ export function describeRule(rule: RuleConfig): string {
       return `每人每轮至少休 ${rule.normal} 天；上 ${rule.withShift} 的人至少休 ${rule.withShiftDays} 天`;
     case 'dailyHeadcount':
       return rule.min === rule.max ? `${rule.shift} 每天 ${rule.min} 人` : `${rule.shift} 每天 ${rule.min}~${rule.max} 人`;
+    case 'dailyHeadcountEach':
+      return `${rule.shifts.join('、')} 各自每天 ${rule.min === rule.max ? rule.min : `${rule.min}~${rule.max}`} 人`;
     case 'noConsecutiveShift':
       return `${rule.shift} 上一休一，不能连着两天上`;
     case 'comboLimit':
@@ -310,6 +332,7 @@ function evaluatePerson(ctx: RuleContext, rules: RuleConfig[], person: Person, c
         break;
       }
       case 'dailyHeadcount':
+      case 'dailyHeadcountEach':
       case 'noLeaveOnWeekday':
       case 'noLeaveShift':
       case 'balanceSwap':
@@ -319,23 +342,33 @@ function evaluatePerson(ctx: RuleContext, rules: RuleConfig[], person: Person, c
   }
 }
 
-function evaluateDaily(ctx: RuleContext, rules: RuleConfig[], dates: DateStr[], cells: Record<string, CellValue>, out: Violation[]) {
+// 每天人数类规则拆成 “班次 + 范围” 逐个检查
+export function headcountLimits(rules: RuleConfig[]): { rule: RuleConfig; shift: string; min: number; max: number }[] {
+  const out: { rule: RuleConfig; shift: string; min: number; max: number }[] = [];
   for (const rule of rules) {
-    if (!rule.enabled || rule.type !== 'dailyHeadcount') continue;
+    if (!rule.enabled) continue;
+    if (rule.type === 'dailyHeadcount') out.push({ rule, shift: rule.shift, min: rule.min, max: rule.max });
+    if (rule.type === 'dailyHeadcountEach') for (const shift of rule.shifts) out.push({ rule, shift, min: rule.min, max: rule.max });
+  }
+  return out;
+}
+
+function evaluateDaily(ctx: RuleContext, rules: RuleConfig[], dates: DateStr[], cells: Record<string, CellValue>, out: Violation[]) {
+  for (const { rule, shift, min, max } of headcountLimits(rules)) {
     for (const d of dates) {
       const count = ctx.people.filter((p) => {
         const s = shiftOf(ctx, cells, p.id, d);
-        return s && norm(s.name) === norm(rule.shift);
+        return s && norm(s.name) === norm(shift);
       }).length;
-      if (count < rule.min || count > rule.max) {
+      if (count < min || count > max) {
         out.push({
           ruleId: rule.id,
           severity: rule.severity,
           personId: null,
           dates: [d],
-          message: `${rule.shift} 当天 ${count} 人（应 ${rule.min === rule.max ? rule.min : `${rule.min}~${rule.max}`} 人）`,
-          group: `${rule.id}|${d}`,
-          amount: count < rule.min ? rule.min - count : count - rule.max,
+          message: `${shift} 当天 ${count} 人（应 ${min === max ? min : `${min}~${max}`} 人）`,
+          group: `${rule.id}|${shift}|${d}`,
+          amount: count < min ? min - count : count - max,
         });
       }
     }

@@ -35,10 +35,12 @@ export interface ShiftType {
   category: ShiftCategory;
   timeSlot: TimeSlot;
   canTakeLeave: boolean; // 这个班能不能申请调休
-  needReturn: boolean; // 调休后需要还班（3-4/3-5/3-7）
+  needReturn: boolean; // 调休后需要还班（已停用：3-4~3-7 改为不能调休，用跨天换班保证一进一出）
   allowedLevels: LevelId[]; // 哪些级别能上
   order: number;
   builtIn: boolean; // 系统自带的班次不能删除，只能改属性
+  // 已删除：不再出现在可选列表里；以前排过这个班的格子照常显示，可以在班次页恢复
+  deleted?: boolean;
 }
 
 // active=正常；noRotate=锁行（生成下一轮时留在原行，但照常参与调休联动）；frozen=冻结（暂时不排）
@@ -135,6 +137,8 @@ export type RuleConfig =
   | { id: string; type: 'roundGroupLimit'; enabled: boolean; severity: RuleSeverity; shifts: string[]; max: number }
   | { id: string; type: 'minRestDays'; enabled: boolean; severity: RuleSeverity; normal: number; withShift: string; withShiftDays: number }
   | { id: string; type: 'dailyHeadcount'; enabled: boolean; severity: RuleSeverity; shift: string; min: number; max: number }
+  // 一组班次各自每天的人数范围（如 2(1)、2(2)、3*、4-1… 每天 0~1 人）
+  | { id: string; type: 'dailyHeadcountEach'; enabled: boolean; severity: RuleSeverity; shifts: string[]; min: number; max: number }
   | { id: string; type: 'noConsecutiveShift'; enabled: boolean; severity: RuleSeverity; shift: string }
   // 几个班次各自有上限，合计还有上限（如 A≤3、T≤3、A+T≤5），放在一条规则里一起判断
   | { id: string; type: 'comboLimit'; enabled: boolean; severity: RuleSeverity; items: { shift: string; max: number }[]; totalMax: number }
@@ -153,6 +157,7 @@ export interface AppSettings {
 
 export interface AppData {
   schemaVersion: 1;
+  revision?: number; // 数据升级到第几版（见 domain/upgrade.ts）
   levels: Level[];
   shifts: ShiftType[];
   people: Person[];

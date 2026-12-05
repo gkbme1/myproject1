@@ -4,6 +4,8 @@ import { canPersonWork, leaveBlockedReason } from '../../domain/rules';
 import { checkChanges, checkLeaveRules, violationText } from '../../domain/rulesEngine';
 import { cellHistory, describeCell } from '../../domain/schedule';
 import type { AppData, Person, ShiftType } from '../../domain/types';
+import { findSameDaySwap } from '../../domain/sameDaySwap';
+import type { SameDaySwap } from '../../domain/sameDaySwap';
 import { cellKey } from '../../domain/types';
 import type { ScheduleView } from './useScheduleView';
 
@@ -26,7 +28,8 @@ interface Props {
   placement: MenuPlacement;
   onStartLeave(leaveShift: ShiftType): void;
   // violations：选了违反拦截规则的班次（用户打开了“仍要排”）时，违反了哪些规则
-  onPickShift(shift: ShiftType, warnings: string[], violations: string[]): void;
+  // swap：这个班当天已排满，和当天上这个班的人互换
+  onPickShift(shift: ShiftType, warnings: string[], violations: string[], swap?: SameDaySwap): void;
   onSetCustom(text: string): void;
   onDelete(): void;
   onOpenHistory(): void;
@@ -56,19 +59,22 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
   const history = cellHistory(data, view.round.id, person.id, date);
   const changedTimes = history.length - 1;
 
-  const leaveShifts = data.shifts.filter((s) => s.category === 'leave').sort((a, b) => a.order - b.order);
+  const leaveShifts = data.shifts.filter((s) => s.category === 'leave' && !s.deleted).sort((a, b) => a.order - b.order);
   const leaveRules = checkLeaveRules(data, current, date);
   // 先看班次本身能不能调休，再看规则页里的“周末不能调休”“3-4~3-7 不能调休”等
   const leaveWhy = leaveBlockedReason(current) || leaveRules.hard.join('；');
 
   // 只列出这个人按级别能上的班次；违反拦截规则的置灰并说明原因，违反提示规则的可以选但标出来
   const choices = data.shifts
-    .filter((s) => s.category !== 'leave' && s.allowedLevels.includes(person.levelId))
+    .filter((s) => s.category !== 'leave' && !s.deleted && s.allowedLevels.includes(person.levelId))
     .sort((a, b) => a.order - b.order)
     .map((s) => {
       if (s.id === current?.id) return { shift: s, why: '', warns: [] as string[], forcible: false, hard: [] as string[] };
       const special = canPersonWork(person, s);
       if (special) return { shift: s, why: special, warns: [] as string[], forcible: false, hard: [] as string[] };
+      // 当天这个班已排满：和上这个班的人互换
+      const swap = findSameDaySwap(view.ruleCtx, person, date, s);
+      if (swap) return { shift: s, why: '', warns: swap.warnings, forcible: false, hard: [] as string[], swap };
       const result = checkChanges(view.ruleCtx, [{ personId: person.id, date, from: value, to: { shiftId: s.id }, role: 'manual' }]);
       return {
         shift: s,
@@ -131,19 +137,35 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
 
       <div className="menu-section">换成其他班次（只列出这个级别能上的）</div>
       <div className="menu-row">
-        {choices.map(({ shift, why, warns, forcible, hard }) => (
-          <button
-            key={shift.id}
-            className={
-              'shift-choice' + (shift.id === current?.id ? ' current' : '') + (warns.length > 0 ? ' warn' : '') + (force && forcible ? ' forced' : '')
-            }
-            disabled={!!why && !(force && forcible)}
-            title={why ? (force && forcible ? `会违反：${hard.join('；')}` : why) : warns.length > 0 ? `可以换，但有提示：${warns.join('；')}` : `换成 ${shift.name}`}
-            onClick={() => shift.id !== current?.id && onPickShift(shift, warns, force && forcible ? hard : [])}
-          >
-            {shift.name}
-          </button>
-        ))}
+        {choices.map((c) => {
+          const { shift, why, warns, forcible, hard } = c;
+          const swap = 'swap' in c ? c.swap : undefined;
+          const swapText = swap ? `当天 ${shift.name} 已排满，和 ${swap.partner.name} 互换（${swap.partner.name} 改为 ${current?.name}）` : '';
+          return (
+            <button
+              key={shift.id}
+              className={
+                'shift-choice' + (shift.id === current?.id ? ' current' : '') + (warns.length > 0 ? ' warn' : '') + (force && forcible ? ' forced' : '')
+              }
+              disabled={!!why && !(force && forcible)}
+              title={
+                swap
+                  ? swapText + (warns.length > 0 ? `；提示：${warns.join('；')}` : '')
+                  : why
+                    ? force && forcible
+                      ? `会违反：${hard.join('；')}`
+                      : why
+                    : warns.length > 0
+                      ? `可以换，但有提示：${warns.join('；')}`
+                      : `换成 ${shift.name}`
+              }
+              onClick={() => shift.id !== current?.id && onPickShift(shift, warns, force && forcible ? hard : [], swap)}
+            >
+              {shift.name}
+              {swap && <span style={{ fontSize: 10, marginLeft: 2 }}>⇄</span>}
+            </button>
+          );
+        })}
       </div>
       {blockedReasons.length > 0 && !force && <div className="menu-note">划线的班次不能选：{blockedReasons.join('；')}</div>}
       {choices.some((c) => c.forcible) && (
@@ -153,6 +175,9 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
         </label>
       )}
       {choices.some((c) => c.warns.length > 0) && <div className="menu-note">带橙点的班次可以选，但会有规则提示（鼠标停在上面能看到）</div>}
+      {choices.some((c) => 'swap' in c && c.swap) && (
+        <div className="menu-note">带 ⇄ 的班次当天已经排满，选了会和当天上这个班的人互换（鼠标停在上面能看到和谁换）</div>
+      )}
 
       <div style={{ borderTop: '1px solid var(--line-soft)', paddingTop: 6, display: 'flex', flexDirection: 'column' }}>
         {editingCustom ? (

@@ -1,6 +1,7 @@
 import { roundDates } from './dates';
 import type { AppData, CellValue, Level, Person, Round, ShiftCategory, ShiftType, TimeSlot } from './types';
 import { cellKey } from './types';
+import { DATA_REVISION } from './revision';
 
 // 第一次打开软件、还没有数据文件时用的示例数据。
 // 班次权限按现有 MFC 版本的权限表来（需求文档里有矛盾的地方，先按代码逻辑）。
@@ -23,20 +24,21 @@ const SHIFT_ROWS: ShiftRow[] = [
   ['2(5)', 'normal', 'noon', true, false, 'L1 L2 L3'],
   ['2(6)', 'normal', 'noon', true, false, 'L1 L2 L3'],
   ['3', 'normal', 'morning', true, false, 'L1 L2 L3'],
-  ['3(10)', 'fixedGroup', 'morning', false, false, 'L1 L2'],
   ['3*', 'special', 'morning', true, false, 'L1 L2 L3'],
   ['3*-1', 'special', 'morning', true, false, 'L1 L2 L3'],
   ['3-1', 'normal', 'morning', true, false, 'L1 L2 L3'],
   ['3-2', 'normal', 'morning', true, false, 'L1 L2 L3'],
   ['3-3', 'normal', 'morning', true, false, 'L1 L2 L3'],
-  ['3-4', 'normal', 'morning', true, true, 'L1 L2 L3'],
-  ['3-5', 'normal', 'morning', true, true, 'L1 L2 L3'],
+  ['3-4', 'normal', 'morning', true, false, 'L1 L2 L3'],
+  ['3-5', 'normal', 'morning', true, false, 'L1 L2 L3'],
   ['3-6', 'normal', 'noon', false, false, 'L1 L2 L3'],
-  ['3-7', 'normal', 'morning', true, true, 'L1 L2 L3'],
+  ['3-7', 'normal', 'morning', true, false, 'L1 L2 L3'],
+  ['3-8', 'normal', 'morning', true, false, 'L1 L2 L3'],
   ['4-1', 'normal', 'noon', true, false, 'L1 L2'],
   ['4-2', 'normal', 'noon', true, false, 'L1 L2'],
   ['4-3', 'normal', 'noon', true, false, 'L1 L2'],
   ['4-4', 'exclusive', 'noon', true, false, 'L2'],
+  ['4-5', 'normal', 'noon', true, false, 'L1 L2'],
   ['Z', 'exclusive', 'noon', true, false, 'L2'],
   ['A', 'pharmacist', 'noon', true, false, 'L4'],
   ['B', 'pharmacist', 'noon', true, false, 'L2 L4'],
@@ -90,7 +92,7 @@ const PEOPLE_ROWS: [string, string, Person['status'], string, string?][] = [
   ['张敏', 'L1', 'active', '2(3) 3-1 3-4 3 休 休 2(4) 3-1 3-3 2(5) 休 2(5) 3 3-2'],
   ['王磊', 'L1', 'active', '夜1 夜1 夜1 夜1 夜1 夜1 夜1 休 3-3 3 2(6) 3-1 休 休'],
   ['刘洋', 'L1', 'active', '3-3 3 休 2(4) 3-5 3-1 休 帮夜 休 帮夜 帮夜 调休 3-2 3'],
-  ['陈静', 'L1', 'active', '3(10) 休 3(10) 休 3(10) 休 3(10) 休 3(10) 休 3(10) 休 3(10) 休'],
+  ['陈静', 'L1', 'active', '3-8 休 4-5 3-2 休 2(6) 休 3-1 4-5 休 3 3-1 休 2(3)'],
   ['杨帆', 'L1', 'active', '2(5) 3-7 3 3-2 休 休 3-1 2(3) 3 休 3-3 3-3 2(4) 休'],
   ['赵琳', 'L2', 'active', 'Z 4-4 2(1) 休 休 Z 2(2) 3* 4-4 休 Z 2(1) 休 2(1)'],
   ['孙浩', 'L2', 'active', '4-4 Z 休 2(1) 2(2) 休 Z 4-4 休 2(1) 4-4 休 Z 2(2)'],
@@ -132,6 +134,7 @@ export function createSeedData(): AppData {
 
   return {
     schemaVersion: 1,
+    revision: DATA_REVISION,
     levels: LEVELS,
     shifts,
     people,

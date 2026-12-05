@@ -5,6 +5,7 @@ import { cellKey } from '../domain/types';
 import type { ChangeExtra } from '../domain/schedule';
 import type { AppData, AppSettings, CellChange, ChangeKind, Person, Round, RuleConfig, ShiftId, ShiftType } from '../domain/types';
 import { createSeedData } from '../domain/seed';
+import { upgradeData } from '../domain/upgrade';
 import { saveAppData, saveAppDataSync } from '../persistence/storage';
 
 export type PageId = 'schedule' | 'leave' | 'people' | 'shifts' | 'rules' | 'stats' | 'data' | 'settings';
@@ -57,6 +58,9 @@ interface AppState {
 
   updateShift(shiftId: ShiftId, patch: Partial<ShiftType>): void;
   addShift(shift: ShiftType): void;
+  // 删除班次（只能删自定义的）：从可选列表里去掉；clearCells=true 时把本轮用到这些班次的格子删成空白格（记一条修改，可撤销）
+  deleteShifts(shiftIds: ShiftId[], clearCells: boolean): void;
+  restoreShift(shiftId: ShiftId): void;
   updatePerson(personId: string, patch: Partial<Person>): void;
 }
 
@@ -140,11 +144,12 @@ export const useAppStore = create<AppState>((set, get) => {
       set({ historyFocus: null });
     },
 
-    init(data) {
-      if (!data) {
+    init(loaded) {
+      if (!loaded) {
         set({ needsFirstImport: true });
         return;
       }
+      const data = upgradeData(loaded);
       set({
         data,
         previousActiveAt: data.lastActiveAt,
@@ -153,6 +158,7 @@ export const useAppStore = create<AppState>((set, get) => {
       scheduleSave();
     },
     replaceData(data) {
+      data = upgradeData(data);
       set({ data, needsFirstImport: false, page: 'schedule', scheduleTab: 'grid', historyFocus: null, showResume: false });
       scheduleSave();
     },
@@ -264,6 +270,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }));
     },
     restoreData(data) {
+      data = upgradeData(data);
       set({ data, page: 'schedule', scheduleTab: 'grid', historyFocus: null, showResume: false });
       scheduleSave();
     },
@@ -302,6 +309,33 @@ export const useAppStore = create<AppState>((set, get) => {
     },
     addShift(shift) {
       updateData((data) => ({ ...data, shifts: [...data.shifts, shift] }));
+    },
+    deleteShifts(shiftIds, clearCells) {
+      updateData((data) => {
+        const ids = new Set(shiftIds.filter((id) => data.shifts.some((s) => s.id === id && !s.builtIn)));
+        if (ids.size === 0) return data;
+        const shifts = data.shifts.map((s) => (ids.has(s.id) ? { ...s, deleted: true } : s));
+        if (!clearCells) return { ...data, shifts };
+        const cells = currentCells(data);
+        const changes: CellChange[] = [];
+        for (const [key, value] of Object.entries(cells)) {
+          if (!value || !('shiftId' in value) || !ids.has(value.shiftId)) continue;
+          const [personId, date] = key.split('|');
+          changes.push({ personId, date, from: value, to: null, role: 'manual' });
+        }
+        const names = data.shifts.filter((s) => ids.has(s.id)).map((s) => s.name).join('、');
+        return {
+          ...data,
+          shifts,
+          changes:
+            changes.length > 0
+              ? [...data.changes, makeChangeSet(data.currentRoundId, 'delete', `删除班次 ${names}：本轮 ${changes.length} 个格子变成空白格`, changes, { operator: data.settings?.operator })]
+              : data.changes,
+        };
+      });
+    },
+    restoreShift(shiftId) {
+      updateData((data) => ({ ...data, shifts: data.shifts.map((s) => (s.id === shiftId ? { ...s, deleted: false } : s)) }));
     },
     updatePerson(personId, patch) {
       updateData((data) => ({

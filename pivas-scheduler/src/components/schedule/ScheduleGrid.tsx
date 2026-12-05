@@ -11,6 +11,7 @@ import { CellMenu } from './CellMenu';
 import type { MenuPlacement } from './CellMenu';
 import { PlanPanel } from './PlanPanel';
 import { LongLeaveDialog } from './LongLeaveDialog';
+import { BatchDeleteDialog } from './BatchDeleteDialog';
 import { pendingLongLeaveShifts } from '../../domain/longLeave';
 import type { ScheduleView } from './useScheduleView';
 
@@ -45,6 +46,7 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
   const [focusKey, setFocusKey] = useState('');
   const [showFrozen, setShowFrozen] = useState(false);
   const [longLeaveFor, setLongLeaveFor] = useState<string | null>(null);
+  const [showBatchDelete, setShowBatchDelete] = useState(false);
   // 默认只给最近一次操作动到的格子上底色；以前的改动恢复成普通颜色，免得一屏都是颜色分不清
   const [showAllMarks, setShowAllMarksState] = useState(() => {
     try {
@@ -69,7 +71,7 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
     return () => clearTimeout(timer);
   }, [toast]);
 
-  const leaveShifts = useMemo(() => data.shifts.filter((s) => s.category === 'leave').sort((a, b) => a.order - b.order), [data.shifts]);
+  const leaveShifts = useMemo(() => data.shifts.filter((s) => s.category === 'leave' && !s.deleted).sort((a, b) => a.order - b.order), [data.shifts]);
 
   const planResult = useMemo(() => {
     if (!leave) return null;
@@ -207,6 +209,9 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
             显示冻结人员（{frozenPeople.length}）
           </button>
         )}
+        <button className="chip" onClick={() => setShowBatchDelete(true)} title="一键删除调休、补休、自定义内容等，可撤销">
+          批量删除…
+        </button>
         <span className="toolbar-sep" />
         <button className="stat-button" onClick={() => setShowViolations(!showViolations)} title="点开看具体是哪些人、哪几天">
           违规 <b style={{ color: view.hardCount > 0 ? 'var(--danger)' : '#15803d' }}>{view.hardCount}</b>　提示 <b style={{ color: '#b45309' }}>{view.softCount}</b>
@@ -308,8 +313,16 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
                             dayIndex={dayIndex}
                             placement={openCell.placement}
                             onStartLeave={(s) => startLeave(person, dayIndex, s)}
-                            onPickShift={(s, warns, violations) => {
+                            onPickShift={(s, warns, violations, swap) => {
                               const title = `${label(person, dayIndex)} 改为 ${s.name}`;
+                              if (swap) {
+                                const back = view.shiftsById.get((swap.changes[1].to as { shiftId: string }).shiftId)?.name ?? '';
+                                const swapTitle = `${title}，${swap.partner.name} 改为 ${back}（同日互换）`;
+                                commitChange('manual', swapTitle, swap.changes, { warnings: warns });
+                                setOpenCell(null);
+                                setToast(warns.length > 0 ? `已保存：${swapTitle}。提示：${warns.join('；')}` : `已保存：${swapTitle}`);
+                                return;
+                              }
                               if (violations.length > 0) {
                                 const ok = window.confirm(`${title} 会违反下面的规则：\n\n${violations.map((v) => '· ' + v).join('\n')}\n\n确定仍要这样排吗？这次改动会在修改记录里标成“违规放行”。`);
                                 if (!ok) return;
@@ -391,6 +404,7 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
         </div>
       )}
 
+      {showBatchDelete && <BatchDeleteDialog view={view} onClose={() => setShowBatchDelete(false)} />}
       {longLeavePerson && <LongLeaveDialog data={data} view={view} person={longLeavePerson} onClose={() => setLongLeaveFor(null)} />}
 
       {leave && leavePerson && leaveTarget && planResult && (

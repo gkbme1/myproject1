@@ -51,6 +51,9 @@ export function classifyText(text: string, shiftNames: Set<string>): Classified 
   const norm = normalizeText(text);
   if (!norm) return { kind: 'empty' };
   if (shiftNames.has(norm)) return { kind: 'shift', shiftName: norm, keepText: false };
+  // 3(8) 和 3-8 是同一个班（新模板写 3-8，需求里写 3(8)）
+  const alias = norm.replace(/^3\(8\)$/, '3-8');
+  if (alias !== norm && shiftNames.has(alias)) return { kind: 'shift', shiftName: alias, keepText: false };
   if (norm.startsWith('调休')) return { kind: 'shift', shiftName: '调休', keepText: true };
   if (norm.startsWith('补休')) return { kind: 'shift', shiftName: '补休', keepText: true };
   if (norm.startsWith('补') && HOLIDAY_LEAVE[norm.charAt(1)]) {
@@ -94,8 +97,9 @@ export function resolveLevel(person: DraftPerson, choice: LevelChoice, shiftName
   return byColor;
 }
 
+// 已删除的班次不再认，表格里写了就当自定义内容
 export function shiftNameSet(shifts: ShiftType[]): Set<string> {
-  return new Set(shifts.map((s) => normalizeText(s.name)));
+  return new Set(shifts.filter((s) => !s.deleted).map((s) => normalizeText(s.name)));
 }
 
 export interface ImportSummary {
@@ -137,6 +141,13 @@ export function applyImport(existing: AppData | null, draft: ImportDraft, option
 
   // 先补上表里用到、但还没有的节日补休班次
   for (const name of summarizeDraft(draft, shifts).newLeaveShifts) {
+    const removed = shifts.findIndex((s) => s.deleted && normalizeText(s.name) === name);
+    if (removed >= 0) {
+      // 以前删掉的节日补休，表里又用到了：恢复它
+      shifts[removed] = { ...shifts[removed], deleted: false };
+      names.add(name);
+      continue;
+    }
     shifts.push({
       id: newId('s'),
       name,
@@ -150,7 +161,7 @@ export function applyImport(existing: AppData | null, draft: ImportDraft, option
     });
     names.add(name);
   }
-  const shiftIdByName = new Map(shifts.map((s) => [normalizeText(s.name), s.id]));
+  const shiftIdByName = new Map(shifts.filter((s) => !s.deleted).map((s) => [normalizeText(s.name), s.id]));
 
   const people: Person[] = existing ? existing.people.map((p) => ({ ...p })) : [];
   const byName = new Map(people.map((p) => [p.name, p]));
@@ -209,6 +220,7 @@ export function applyImport(existing: AppData | null, draft: ImportDraft, option
   };
 
   return {
+    ...existing, // 规则、设置、调休申请、假期等保留
     schemaVersion: 1,
     levels,
     shifts,

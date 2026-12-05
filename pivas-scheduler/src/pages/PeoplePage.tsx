@@ -52,7 +52,7 @@ export function PeoplePage({ data }: { data: AppData }) {
   }, [notice]);
 
   const levels = [...data.levels].sort((a, b) => a.order - b.order);
-  const shifts = [...data.shifts].filter((s) => s.category !== 'off' && s.category !== 'leave').sort((a, b) => a.order - b.order);
+  const shifts = [...data.shifts].filter((s) => s.category !== 'off' && s.category !== 'leave' && !s.deleted).sort((a, b) => a.order - b.order);
   const shiftsById = new Map(data.shifts.map((s) => [s.id, s]));
   const peopleById = new Map(data.people.map((p) => [p.id, p]));
   const selected = peopleById.get(selectedId) ?? null;

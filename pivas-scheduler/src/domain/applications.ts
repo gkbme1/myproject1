@@ -33,7 +33,7 @@ export function processApplications(data: AppData, roundId: string): ProcessResu
   const round = data.rounds.find((r) => r.id === roundId);
   if (!round) return { data, approved: 0, rejected: 0 };
   const dates = roundDates(round.startDate, round.days);
-  const leaveDefault = data.shifts.find((s) => s.category === 'leave' && s.name === '调休') ?? data.shifts.find((s) => s.category === 'leave');
+  const leaveDefault = data.shifts.find((s) => s.category === 'leave' && !s.deleted && s.name === '调休') ?? data.shifts.find((s) => s.category === 'leave' && !s.deleted);
   const nameOf = (id: string) => data.people.find((p) => p.id === id)?.name ?? '?';
   const inRound = new Set(round.personIds ?? data.people.map((p) => p.id));
 

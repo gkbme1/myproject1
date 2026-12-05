@@ -1,6 +1,6 @@
 import { canPersonWork } from './rules';
 import type { RuleContext, Violation } from './rulesEngine';
-import { applyChangesToCells, balanceShiftNames, checkChanges, isRestLocked, isWork, limitRuleIds } from './rulesEngine';
+import { applyChangesToCells, balanceShiftNames, checkChanges, isRestLocked, isWork, limitRuleIds, noLeaveShiftNames } from './rulesEngine';
 import type { CellChange, CellValue, DateStr, Person, PersonId, ShiftId, ShiftType } from './types';
 import { cellKey } from './types';
 
@@ -180,10 +180,18 @@ export function findLeavePlans(opts: SearchOptions): PlanSearchResult {
   const balanceNames = balanceShiftNames(ctx.data);
   const isBalance = (s: ShiftType) => balanceNames.has(s.name.replace(/\s+/g, ''));
   const limitIds = limitRuleIds(ctx.data);
-  // 链条中间：当天在上班，而且自己的班允许被换走（夜班、3(10)、需还班的班不参与联动）
+  // 链条中间：当天在上班，而且自己的班允许被换走（夜班、固定小组、不能调休的 3-4~3-7 不参与）
+  const fixedNames = noLeaveShiftNames(ctx.data);
   const workingPeople = others.filter((p) => {
     const s = shiftOf(p.id);
-    return isWork(s) && s!.canTakeLeave && !s!.needReturn && s!.category !== 'night' && s!.category !== 'fixedGroup';
+    return (
+      isWork(s) &&
+      s!.canTakeLeave &&
+      !s!.needReturn &&
+      !fixedNames.has(s!.name.replace(/\s+/g, '')) &&
+      s!.category !== 'night' &&
+      s!.category !== 'fixedGroup'
+    );
   });
 
   const freeLabel = (p: Person) => {
