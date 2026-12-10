@@ -50,7 +50,7 @@ describe('老数据自动升级', () => {
     const ids = getRules(up).map((r) => r.id);
     expect(ids).not.toContain('count3(10)');
     expect(ids).not.toContain('3(10)alternate');
-    expect(ids).toEqual(expect.arrayContaining(['count3-8', 'limit3-8', 'count4-5', 'noWeekend3-2', 'countEach0-1']));
+    expect(ids).toEqual(expect.arrayContaining(['countEach2', 'limit3-8', 'noWeekend3-2', 'countEach0-1']));
     expect(getRules(up).find((r) => r.id === 'consecutive')!.enabled).toBe(false);
 
     // 只升级一次

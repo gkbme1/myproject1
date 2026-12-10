@@ -6,6 +6,15 @@ import { cellKey } from './types';
 // 排班规则引擎。所有改班操作（手工改班、调休联动、还班）都用 checkChanges 判断
 // "这次改动有没有新增违规"：排班表里本来就存在的问题不算在这次改动头上。
 
+// 每天 0~1 人的班次
+export const ONE_PER_DAY_SHIFTS = [
+  '2(1)', '2(2)', '2(3)', '2(4)', '2(5)', '2(6)',
+  '3*', '3*-1', '3-2', '3-4', '3-5', '3-6', '3-7',
+  '4-1', '4-2', '4-3', '4-4', '4-5',
+  'Z', 'A', 'B', 'C', 'D', 'T',
+  '夜1', '夜2', '帮夜',
+];
+
 export const DEFAULT_RULES: RuleConfig[] = [
   { id: 'consecutive', type: 'maxConsecutiveWork', enabled: true, severity: 'hard', days: 4, exemptNight: true },
   { id: 'restAfterNight', type: 'restAfterNight', enabled: true, severity: 'hard' },
@@ -14,22 +23,16 @@ export const DEFAULT_RULES: RuleConfig[] = [
   { id: 'limitAT', type: 'comboLimit', enabled: true, severity: 'hard', items: [{ shift: 'A', max: 3 }, { shift: 'T', max: 3 }], totalMax: 5 },
   { id: 'nightWeek', type: 'nightWholeWeek', enabled: true, severity: 'soft', shifts: ['夜1', '夜2'] },
   { id: 'restDays', type: 'minRestDays', enabled: true, severity: 'soft', normal: 4, withShift: '帮夜', withShiftDays: 5 },
-  { id: 'count3-1', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '3-1', min: 2, max: 2 },
-  { id: 'count3-3', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '3-3', min: 2, max: 2 },
-  { id: 'count3-8', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '3-8', min: 2, max: 2 },
+  // 每天人数：3 每天 1~3 人；3-1、3-3、3-8 每天 2 人；其余上班的班次每天 0~1 人
+  // （留 0 的缺口：3-2 周末不排、周日不排帮夜等，避免规则互相矛盾）
   { id: 'count3', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '3', min: 1, max: 3 },
-  { id: 'count2(3)', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '2(3)', min: 0, max: 1 },
-  { id: 'count2(4)', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '2(4)', min: 0, max: 1 },
-  { id: 'count2(5)', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '2(5)', min: 0, max: 1 },
-  { id: 'count2(6)', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '2(6)', min: 0, max: 1 },
-  { id: 'count3-2', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '3-2', min: 0, max: 1 },
-  { id: 'count4-5', type: 'dailyHeadcount', enabled: true, severity: 'soft', shift: '4-5', min: 1, max: 1 },
+  { id: 'countEach2', type: 'dailyHeadcountEach', enabled: true, severity: 'soft', shifts: ['3-1', '3-3', '3-8'], min: 2, max: 2 },
   {
     id: 'countEach0-1',
     type: 'dailyHeadcountEach',
     enabled: true,
     severity: 'soft',
-    shifts: ['2(1)', '2(2)', '3*', '3*-1', '4-1', '4-2', '4-3', '4-4', 'Z', 'A', 'B', 'C', 'D', 'T'],
+    shifts: ONE_PER_DAY_SHIFTS,
     min: 0,
     max: 1,
   },
@@ -37,7 +40,8 @@ export const DEFAULT_RULES: RuleConfig[] = [
   { id: 'noWeekend3-2', type: 'noShiftOnWeekday', enabled: true, severity: 'hard', shift: '3-2', weekdays: [6, 0] },
   { id: 'noLeaveWeekend', type: 'noLeaveOnWeekday', enabled: true, severity: 'hard', weekdays: [6, 0] },
   { id: 'noLeave34567', type: 'noLeaveShift', enabled: true, severity: 'hard', shifts: ['3-4', '3-5', '3-6', '3-7'] },
-  { id: 'balanceSwap', type: 'balanceSwap', enabled: true, severity: 'hard', shifts: ['A', 'T', '3-4', '3-5', '3-6', '3-7', '3-8'] },
+  // 3-4~3-7 已经不能调休，不需要跨天换班
+  { id: 'balanceSwap', type: 'balanceSwap', enabled: true, severity: 'hard', shifts: ['A', 'T', '3-8'] },
   { id: 'lockRest', type: 'lockRest', enabled: true, severity: 'hard' },
 ];
 
@@ -56,7 +60,20 @@ export function getRules(data: AppData): RuleConfig[] {
   return upgradeRules(data.rules);
 }
 
-const REMOVED_RULE_IDS = ['count3(10)', '3(10)alternate'];
+// 已删除或合并掉的规则：3(10) 的规则；分开写的每天人数规则合并进 countEach2 / countEach0-1
+const REMOVED_RULE_IDS = [
+  'count3(10)',
+  '3(10)alternate',
+  'count3-1',
+  'count3-3',
+  'count3-8',
+  'count2(3)',
+  'count2(4)',
+  'count2(5)',
+  'count2(6)',
+  'count3-2',
+  'count4-5',
+];
 
 export function upgradeRules(saved: RuleConfig[]): RuleConfig[] {
   let rules = [...saved];

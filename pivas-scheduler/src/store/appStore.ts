@@ -6,6 +6,7 @@ import type { ChangeExtra } from '../domain/schedule';
 import type { AppData, AppSettings, CellChange, ChangeKind, Person, Round, RuleConfig, ShiftId, ShiftType } from '../domain/types';
 import { createSeedData } from '../domain/seed';
 import { upgradeData } from '../domain/upgrade';
+import { applyReturnLetters } from '../domain/returnLetters';
 import { saveAppData, saveAppDataSync } from '../persistence/storage';
 
 export type PageId = 'schedule' | 'leave' | 'people' | 'shifts' | 'rules' | 'stats' | 'data' | 'settings';
@@ -41,7 +42,8 @@ interface AppState {
   updateRules(rules: RuleConfig[]): void;
   updateSettings(patch: Partial<AppSettings>): void;
   switchRound(roundId: string): void;
-  addRound(round: Round, processApplications?: boolean): { approved: number; rejected: number };
+  // returnLetters：先把别的级别上的字母班还给药师的空白格，再处理调休申请
+  addRound(round: Round, processApplications?: boolean, returnLetters?: boolean): { approved: number; rejected: number; letters: number };
   addApplication(personId: string, date: string, note: string): void;
   removeApplication(id: string): void;
   clearApplications(): void;
@@ -196,13 +198,18 @@ export const useAppStore = create<AppState>((set, get) => {
       updateData((data) => ({ ...data, currentRoundId: roundId }));
       set({ historyFocus: null });
     },
-    addRound(round, processApps = false) {
-      let counts = { approved: 0, rejected: 0 };
+    addRound(round, processApps = false, returnLetters = false) {
+      let counts = { approved: 0, rejected: 0, letters: 0 };
       updateData((data) => {
-        const next = { ...data, rounds: [...data.rounds, round], currentRoundId: round.id };
+        let next: AppData = { ...data, rounds: [...data.rounds, round], currentRoundId: round.id };
+        if (returnLetters) {
+          const r = applyReturnLetters(next, round.id);
+          next = r.data;
+          counts.letters = r.count;
+        }
         if (!processApps) return next;
         const result = processApplications(next, round.id);
-        counts = { approved: result.approved, rejected: result.rejected };
+        counts = { ...counts, approved: result.approved, rejected: result.rejected };
         return result.data;
       });
       const processed = counts.approved + counts.rejected > 0;

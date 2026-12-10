@@ -1,9 +1,9 @@
 import { DATA_REVISION } from './revision';
-import { upgradeRules } from './rulesEngine';
+import { ONE_PER_DAY_SHIFTS, upgradeRules } from './rulesEngine';
 import { newId } from './schedule';
 import type { AppData, ShiftType } from './types';
 
-// 打开老数据时自动升级（只做一次，升级后记下 revision）：
+// 打开老数据时自动升级（每版只做一次，升级后记下 revision）：
 // 第 2 版（2026-12 客户反馈）：
 //   - 删除 3(10) 班次和它的规则；新增 3-8（级别1、2、3 能上，每天 2 人，每人每轮最多 1 个）
 //   - 新增 4-5（级别1、2 能上，每天 1 人）
@@ -22,8 +22,7 @@ function addShiftIfMissing(shifts: ShiftType[], name: string, template: Omit<Shi
   return [...shifts, added].sort((a, b) => a.order - b.order).map((s, i) => ({ ...s, order: i + 1 }));
 }
 
-export function upgradeData(data: AppData): AppData {
-  if ((data.revision ?? 1) >= DATA_REVISION) return data;
+function upgradeTo2(data: AppData): AppData {
   const levelIds = new Set(data.levels.map((l) => l.id));
   const lv = (...ids: string[]) => ids.filter((id) => levelIds.has(id));
 
@@ -44,11 +43,35 @@ export function upgradeData(data: AppData): AppData {
     { category: 'normal', timeSlot: 'noon', canTakeLeave: true, needReturn: false, allowedLevels: lv('L1', 'L2'), builtIn: true },
     '4-4',
   );
+  return { ...data, shifts };
+}
 
+// 第 3 版（2026-12-07 客户反馈）：
+//   - 跨天换班去掉 3-4~3-7（已经不能调休）
+//   - 每天 0~1 人的班次补全（2(1)~2(6)、3*、3-2、3-4~3-7、4-1~4-5、字母班、夜班），分开的人数规则合并
+function upgradeTo3(data: AppData): AppData {
+  if (!data.rules) return data;
+  const removed = new Set(['3-4', '3-5', '3-6', '3-7']);
+  const rules = data.rules.map((r) => {
+    if (r.type === 'balanceSwap') return { ...r, shifts: r.shifts.filter((x) => !removed.has(norm(x))) };
+    if (r.type === 'dailyHeadcountEach' && r.id === 'countEach0-1') {
+      const extra = r.shifts.filter((x) => !ONE_PER_DAY_SHIFTS.includes(norm(x)));
+      return { ...r, shifts: [...ONE_PER_DAY_SHIFTS, ...extra], min: 0, max: 1 };
+    }
+    return r;
+  });
+  return { ...data, rules };
+}
+
+export function upgradeData(data: AppData): AppData {
+  const from = data.revision ?? 1;
+  if (from >= DATA_REVISION) return data;
+  let next = data;
+  if (from < 2) next = upgradeTo2(next);
+  if (from < 3) next = upgradeTo3(next);
   return {
-    ...data,
+    ...next,
     revision: DATA_REVISION,
-    shifts,
-    ...(data.rules ? { rules: upgradeRules(data.rules) } : {}),
+    ...(next.rules ? { rules: upgradeRules(next.rules) } : {}),
   };
 }

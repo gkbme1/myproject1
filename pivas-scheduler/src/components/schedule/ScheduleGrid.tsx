@@ -12,6 +12,7 @@ import type { MenuPlacement } from './CellMenu';
 import { PlanPanel } from './PlanPanel';
 import { LongLeaveDialog } from './LongLeaveDialog';
 import { BatchDeleteDialog } from './BatchDeleteDialog';
+import { planReturnLetters } from '../../domain/returnLetters';
 import { pendingLongLeaveShifts } from '../../domain/longLeave';
 import type { ScheduleView } from './useScheduleView';
 
@@ -212,6 +213,27 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
         <button className="chip" onClick={() => setShowBatchDelete(true)} title="一键删除调休、补休、自定义内容等，可撤销">
           批量删除…
         </button>
+        <button
+          className="chip"
+          title="药师当天是空白格、而字母班被别的级别上着时，把字母班还给药师，原来的人变成空白格"
+          onClick={() => {
+            const { moves, changes } = planReturnLetters(data);
+            if (moves.length === 0) {
+              setToast('没有可以还给药师的字母班（药师当天没有空白格，或字母班都是药师在上）');
+              return;
+            }
+            const list = moves
+              .slice(0, 12)
+              .map((m) => `${shortDate(m.date)} ${view.peopleById.get(m.fromPersonId)?.name} 的 ${view.shiftsById.get(m.shiftId)?.name} → ${view.peopleById.get(m.toPersonId)?.name}`)
+              .join('\n');
+            if (!window.confirm(`把 ${moves.length} 个字母班还给药师：\n\n${list}${moves.length > 12 ? '\n…' : ''}\n\n原来上班的人变成空白格。确定吗？（可以撤销）`)) return;
+            const title = `字母班还给药师：${moves.length} 个班`;
+            commitChange('manual', title, changes);
+            setToast(`已执行：${title}`);
+          }}
+        >
+          字母班还给药师
+        </button>
         <span className="toolbar-sep" />
         <button className="stat-button" onClick={() => setShowViolations(!showViolations)} title="点开看具体是哪些人、哪几天">
           违规 <b style={{ color: view.hardCount > 0 ? 'var(--danger)' : '#15803d' }}>{view.hardCount}</b>　提示 <b style={{ color: '#b45309' }}>{view.softCount}</b>
@@ -316,8 +338,8 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
                             onPickShift={(s, warns, violations, swap) => {
                               const title = `${label(person, dayIndex)} 改为 ${s.name}`;
                               if (swap) {
-                                const back = view.shiftsById.get((swap.changes[1].to as { shiftId: string }).shiftId)?.name ?? '';
-                                const swapTitle = `${title}，${swap.partner.name} 改为 ${back}（同日互换）`;
+                                const back = describeCell(swap.changes[1].to, view.shiftsById) || '空白格';
+                                const swapTitle = `${title}，${swap.partner.name} 改为 ${back}（${swap.mode === 'swap' ? '同日互换' : '接过来'}）`;
                                 commitChange('manual', swapTitle, swap.changes, { warnings: warns });
                                 setOpenCell(null);
                                 setToast(warns.length > 0 ? `已保存：${swapTitle}。提示：${warns.join('；')}` : `已保存：${swapTitle}`);

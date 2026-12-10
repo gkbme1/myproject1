@@ -4,47 +4,90 @@ import { checkChanges, getRules, headcountLimits, isWork } from './rulesEngine';
 import type { CellChange, DateStr, Person, ShiftType } from './types';
 import { cellKey } from './types';
 
-// 同日互换：手工把 A 的 2(1) 改成 4-1，而 4-1 当天已经排满（如每天 0~1 人），
-// 就把当天上 4-1 的 B 改成 2(1)，两人互换，不会出现两个 4-1、2(1) 没人上。
+// 同日换班：手工给某人选一个班，而这个班当天已经排满（如 4-1、B 每天 1 人）时，不是简单再加一个，而是：
+// - 这个人原来在上班（如 2(1)）：和当天上这个班的人互换，对方改成 2(1)        —— 互换
+// - 这个人原来是空白格：把对方的班拿过来，对方变成空白格（可以再接别的班）    —— 接过来
+//   例：代安然空白格选 B，方海利（级别2）的 B 还给代安然，方海利变空白格
+// - 原来是休、调休等：不能互换，只能“仍要排”
 
 export interface SameDaySwap {
+  mode: 'swap' | 'takeover';
   partner: Person;
-  changes: CellChange[]; // 两处改动：A 改成新班，B 改成 A 原来的班
+  changes: CellChange[]; // 两处改动：这个人改成新班；对方改成这个人原来的班（或空白格）
   warnings: string[];
 }
 
+export type SameDayResult =
+  | { kind: 'free' } // 当天还没排满，直接改
+  | { kind: 'swap'; swap: SameDaySwap }
+  | { kind: 'blocked'; reason: string }; // 已排满，又没法换
+
 const norm = (name: string) => name.replace(/\s+/g, '');
 
-export function findSameDaySwap(ctx: RuleContext, person: Person, date: DateStr, target: ShiftType): SameDaySwap | null {
+// 这个班当天最多几个人（每天人数规则里最严的那条）；没有人数规则时为 Infinity
+export function dailyMax(ctx: RuleContext, shift: ShiftType): number {
+  return headcountLimits(getRules(ctx.data))
+    .filter((l) => norm(l.shift) === norm(shift.name))
+    .reduce((m, l) => Math.min(m, l.max), Infinity);
+}
+
+export function holdersOn(ctx: RuleContext, date: DateStr, shift: ShiftType, exceptId?: string): Person[] {
+  return ctx.people.filter((p) => {
+    if (p.id === exceptId) return false;
+    const v = ctx.cells[cellKey(p.id, date)];
+    return !!v && 'shiftId' in v && v.shiftId === shift.id;
+  });
+}
+
+export function sameDayChange(ctx: RuleContext, person: Person, date: DateStr, target: ShiftType): SameDayResult {
   const value = ctx.cells[cellKey(person.id, date)] ?? null;
   const current = value && 'shiftId' in value ? ctx.shiftsById.get(value.shiftId) ?? null : null;
-  // 只有原来在上班才能互换（原来休息的，换了等于让对方休息）
-  if (!current || !isWork(current) || current.id === target.id) return null;
+  if (current?.id === target.id) return { kind: 'free' };
 
-  const max = headcountLimits(getRules(ctx.data))
-    .filter((l) => norm(l.shift) === norm(target.name))
-    .reduce((m, l) => Math.min(m, l.max), Infinity);
-  if (!Number.isFinite(max)) return null;
+  const max = dailyMax(ctx, target);
+  const holders = holdersOn(ctx, date, target, person.id);
+  if (!Number.isFinite(max) || holders.length < max) return { kind: 'free' };
 
-  const shiftAt = (pid: string) => {
-    const v = ctx.cells[cellKey(pid, date)];
-    return v && 'shiftId' in v ? ctx.shiftsById.get(v.shiftId) ?? null : null;
-  };
-  const holders = ctx.people.filter((p) => p.id !== person.id && shiftAt(p.id)?.id === target.id);
-  if (holders.length < max) return null; // 还没排满，直接改就行
+  const names = holders.map((h) => h.name).join('、');
+  const mode: SameDaySwap['mode'] | null = value === null ? 'takeover' : current && isWork(current) ? 'swap' : null;
+  if (!mode) {
+    const what = value && 'custom' in value ? value.custom : current?.name ?? '';
+    return { kind: 'blocked', reason: `当天 ${target.name} 已有 ${names}；${person.name} 当天是“${what}”，没法和他互换` };
+  }
 
+  // 优先从别的级别那里拿回来（如药师的空白格拿回级别2 上的 B），再看同级别的人
+  const ordered = [...holders].sort((a, b) => Number(a.levelId === person.levelId) - Number(b.levelId === person.levelId));
   let best: SameDaySwap | null = null;
-  for (const h of holders) {
-    if (canPersonWork(h, current)) continue;
+  let firstProblem = '';
+  for (const h of ordered) {
+    if (mode === 'swap' && current) {
+      const why = canPersonWork(h, current);
+      if (why) {
+        firstProblem ||= `${h.name} 不能上 ${current.name}（${why}）`;
+        continue;
+      }
+    }
     const changes: CellChange[] = [
       { personId: person.id, date, from: value, to: { shiftId: target.id }, role: 'manual' },
-      { personId: h.id, date, from: ctx.cells[cellKey(h.id, date)] ?? null, to: { shiftId: current.id }, role: 'manual' },
+      { personId: h.id, date, from: ctx.cells[cellKey(h.id, date)] ?? null, to: mode === 'swap' ? { shiftId: current!.id } : null, role: 'manual' },
     ];
     const result = checkChanges(ctx, changes);
-    if (result.hard.length > 0) continue;
+    if (result.hard.length > 0) {
+      const v = result.hard[0];
+      const who = v.personId ? `${ctx.data.people.find((p) => p.id === v.personId)?.name ?? ''}：` : '';
+      firstProblem ||= `和 ${h.name} 互换会违反规则（${who}${v.message}）`;
+      continue;
+    }
     const warnings = result.soft.map((v) => (v.personId ? `${ctx.data.people.find((p) => p.id === v.personId)?.name ?? ''}：${v.message}` : v.message));
-    if (!best || warnings.length < best.warnings.length) best = { partner: h, changes, warnings };
+    if (!best || warnings.length < best.warnings.length) best = { mode, partner: h, changes, warnings };
     if (warnings.length === 0) break;
   }
-  return best;
+  if (best) return { kind: 'swap', swap: best };
+  return { kind: 'blocked', reason: `当天 ${target.name} 已有 ${names}，没法互换：${firstProblem}` };
+}
+
+// 兼容旧调用：能换就返回换法，否则 null
+export function findSameDaySwap(ctx: RuleContext, person: Person, date: DateStr, target: ShiftType): SameDaySwap | null {
+  const r = sameDayChange(ctx, person, date, target);
+  return r.kind === 'swap' ? r.swap : null;
 }

@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { shortDate, weekdayName } from '../../domain/dates';
 import { canPersonWork, leaveBlockedReason } from '../../domain/rules';
-import { checkChanges, checkLeaveRules, violationText } from '../../domain/rulesEngine';
+import { checkChanges, checkLeaveRules, isWork, violationText } from '../../domain/rulesEngine';
 import { cellHistory, describeCell } from '../../domain/schedule';
 import type { AppData, Person, ShiftType } from '../../domain/types';
-import { findSameDaySwap } from '../../domain/sameDaySwap';
+import { dailyMax, holdersOn, sameDayChange } from '../../domain/sameDaySwap';
 import type { SameDaySwap } from '../../domain/sameDaySwap';
 import { cellKey } from '../../domain/types';
 import type { ScheduleView } from './useScheduleView';
@@ -64,6 +64,12 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
   // 先看班次本身能不能调休，再看规则页里的“周末不能调休”“3-4~3-7 不能调休”等
   const leaveWhy = leaveBlockedReason(current) || leaveRules.hard.join('；');
 
+  // 当前是每天只有 1 个的班（如 3-7），直接换成别的班后当天这个班就没人上了，提醒一下
+  const leftEmpty =
+    current && isWork(current) && dailyMax(view.ruleCtx, current) <= 1 && holdersOn(view.ruleCtx, date, current, person.id).length === 0
+      ? [`换了以后当天 ${current.name} 没人上`]
+      : [];
+
   // 只列出这个人按级别能上的班次；违反拦截规则的置灰并说明原因，违反提示规则的可以选但标出来
   const choices = data.shifts
     .filter((s) => s.category !== 'leave' && !s.deleted && s.allowedLevels.includes(person.levelId))
@@ -72,14 +78,19 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
       if (s.id === current?.id) return { shift: s, why: '', warns: [] as string[], forcible: false, hard: [] as string[] };
       const special = canPersonWork(person, s);
       if (special) return { shift: s, why: special, warns: [] as string[], forcible: false, hard: [] as string[] };
-      // 当天这个班已排满：和上这个班的人互换
-      const swap = findSameDaySwap(view.ruleCtx, person, date, s);
-      if (swap) return { shift: s, why: '', warns: swap.warnings, forcible: false, hard: [] as string[], swap };
+      // 不能调休的班（3-4~3-7）、不能调休的日子（周末），也不能直接改成休
+      if (s.category === 'off' && isWork(current) && leaveRules.hard.length > 0) {
+        return { shift: s, why: leaveRules.hard[0], warns: [] as string[], forcible: true, hard: leaveRules.hard };
+      }
+      // 当天这个班已排满：和上这个班的人互换（空白格就是把班接过来）；换不了就不能选
+      const same = sameDayChange(view.ruleCtx, person, date, s);
+      if (same.kind === 'swap') return { shift: s, why: '', warns: same.swap.warnings, forcible: false, hard: [] as string[], swap: same.swap };
+      if (same.kind === 'blocked') return { shift: s, why: same.reason, warns: [] as string[], forcible: true, hard: [same.reason] };
       const result = checkChanges(view.ruleCtx, [{ personId: person.id, date, from: value, to: { shiftId: s.id }, role: 'manual' }]);
       return {
         shift: s,
         why: result.hard[0]?.message ?? '',
-        warns: result.soft.map((v) => violationText(v, view.peopleById)),
+        warns: [...leftEmpty, ...result.soft.map((v) => violationText(v, view.peopleById))],
         forcible: result.hard.length > 0, // 规则拦截的可以“仍要排”；级别、人员特例不行
         hard: result.hard.map((v) => violationText(v, view.peopleById)),
       };
@@ -140,7 +151,11 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
         {choices.map((c) => {
           const { shift, why, warns, forcible, hard } = c;
           const swap = 'swap' in c ? c.swap : undefined;
-          const swapText = swap ? `当天 ${shift.name} 已排满，和 ${swap.partner.name} 互换（${swap.partner.name} 改为 ${current?.name}）` : '';
+          const swapText = swap
+            ? swap.mode === 'swap'
+              ? `当天 ${shift.name} 已排满，和 ${swap.partner.name} 互换（${swap.partner.name} 改为 ${current?.name}）`
+              : `把 ${swap.partner.name} 的 ${shift.name} 接过来（${swap.partner.name} 变成空白格）`
+            : '';
           return (
             <button
               key={shift.id}
@@ -176,7 +191,9 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
       )}
       {choices.some((c) => c.warns.length > 0) && <div className="menu-note">带橙点的班次可以选，但会有规则提示（鼠标停在上面能看到）</div>}
       {choices.some((c) => 'swap' in c && c.swap) && (
-        <div className="menu-note">带 ⇄ 的班次当天已经排满，选了会和当天上这个班的人互换（鼠标停在上面能看到和谁换）</div>
+        <div className="menu-note">
+          带 ⇄ 的班次当天已经排满，选了会和当天上这个班的人{value === null ? '换：把他的班接过来，他变成空白格' : '互换'}（鼠标停在上面能看到是谁）
+        </div>
       )}
 
       <div style={{ borderTop: '1px solid var(--line-soft)', paddingTop: 6, display: 'flex', flexDirection: 'column' }}>

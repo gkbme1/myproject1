@@ -13,6 +13,7 @@ export function NextRoundDialog({ data, onClose }: { data: AppData; onClose(): v
   const endDate = addDays(startDate, getRound(data).days - 1);
   const pendingApps = (data.leaveApplications ?? []).filter((a) => a.status === 'pending' && a.date >= startDate && a.date <= endDate);
   const [processApps, setProcessApps] = useState(true);
+  const [returnLetters, setReturnLetters] = useState(true);
   const current = getRound(data);
   const result = useMemo(() => generateNextRound(data, { useModified }), [data, useModified]);
   const peopleById = new Map(data.people.map((p) => [p.id, p]));
@@ -60,6 +61,10 @@ export function NextRoundDialog({ data, onClose }: { data: AppData; onClose(): v
           </div>
         </div>
 
+        <label className="menu-row" style={{ fontSize: 13, fontWeight: 500 }}>
+          <input type="checkbox" checked={returnLetters} onChange={(e) => setReturnLetters(e.target.checked)} />
+          先把别的级别（如级别2）上的 B、C、D 等字母班还给药师的空白格，让出空白格接其他人的调休（记成一条修改，可撤销）
+        </label>
         {pendingApps.length > 0 && (
           <label className="menu-row" style={{ fontSize: 13, fontWeight: 500 }}>
             <input type="checkbox" checked={processApps} onChange={(e) => setProcessApps(e.target.checked)} />
@@ -73,7 +78,7 @@ export function NextRoundDialog({ data, onClose }: { data: AppData; onClose(): v
           <button
             className="btn primary"
             onClick={() => {
-              addRound(result.round, processApps && pendingApps.length > 0);
+              addRound(result.round, processApps && pendingApps.length > 0, returnLetters);
               onClose();
             }}
           >
