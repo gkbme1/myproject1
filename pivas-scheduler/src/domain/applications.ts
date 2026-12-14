@@ -4,7 +4,7 @@ import { leaveBlockedReason } from './rules';
 import { buildRuleContext, checkLeaveRules } from './rulesEngine';
 import { makeChangeSet, newId } from './schedule';
 import { sortedRounds } from './rounds';
-import type { AppData, DateStr, LeaveApplication, PersonId } from './types';
+import type { AppData, CellValue, DateStr, LeaveApplication, PersonId } from './types';
 import { cellKey } from './types';
 
 // 下一轮调休申请表：先登记，生成下一轮时按登记时间先后逐条自动安排。
@@ -60,7 +60,10 @@ export function processApplications(data: AppData, roundId: string): ProcessResu
       reject(app, '这个人已冻结，暂时不排班');
       continue;
     }
-    const leaveShiftId = app.leaveShiftId ?? leaveDefault?.id;
+    // 备注写的是已有的调休类班次（如“补五一”）时直接用那个班次；否则格子里显示备注原文（如“补国庆”），按调休算
+    const note = app.note.trim();
+    const namedShift = note ? data.shifts.find((s) => s.category === 'leave' && !s.deleted && s.name === note) : undefined;
+    const leaveShiftId = app.leaveShiftId ?? namedShift?.id ?? leaveDefault?.id;
     if (!leaveShiftId) {
       reject(app, '没有“调休”类班次，请先在班次页添加');
       continue;
@@ -81,7 +84,8 @@ export function processApplications(data: AppData, roundId: string): ProcessResu
       continue;
     }
 
-    const result = findLeavePlans({ ctx, requesterId: app.personId, dayIndex, leaveShiftId });
+    const requesterTo: CellValue = note && !namedShift && !app.leaveShiftId ? { shiftId: leaveShiftId, text: note } : { shiftId: leaveShiftId };
+    const result = findLeavePlans({ ctx, requesterId: app.personId, dayIndex, leaveShiftId, requesterTo });
     if (result.plans.length === 0) {
       const why = result.excluded.slice(0, 2).map((e) => e.reason).join('；');
       reject(app, `当天没有人能顶 ${target!.name}${why ? '（' + why + '）' : ''}`);
@@ -129,7 +133,8 @@ export function processApplications(data: AppData, roundId: string): ProcessResu
     });
     cs.applicationId = app.id;
     cur = { ...cur, changes: [...cur.changes, cs] };
-    results.set(app.id, { status: 'approved', summary, changeSetId: cs.id, leaveShiftId, processedAt: new Date().toISOString() });
+    const cellText = requesterTo && 'shiftId' in requesterTo ? requesterTo.text : undefined;
+    results.set(app.id, { status: 'approved', summary, changeSetId: cs.id, leaveShiftId, ...(cellText ? { cellText } : {}), processedAt: new Date().toISOString() });
     approved++;
   }
 

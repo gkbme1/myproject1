@@ -37,7 +37,7 @@ export const DEFAULT_RULES: RuleConfig[] = [
     max: 1,
   },
   { id: 'limit3-8', type: 'roundGroupLimit', enabled: true, severity: 'hard', shifts: ['3-8'], max: 1 },
-  { id: 'noWeekend3-2', type: 'noShiftOnWeekday', enabled: true, severity: 'hard', shift: '3-2', weekdays: [6, 0] },
+  { id: 'noWeekend3-2', type: 'noShiftOnWeekday', enabled: true, severity: 'hard', shift: '3-2、3-4、3-5、3-7、D', weekdays: [6, 0] },
   { id: 'noLeaveWeekend', type: 'noLeaveOnWeekday', enabled: true, severity: 'hard', weekdays: [6, 0] },
   { id: 'noLeave34567', type: 'noLeaveShift', enabled: true, severity: 'hard', shifts: ['3-4', '3-5', '3-6', '3-7'] },
   // 3-4~3-7 已经不能调休，不需要跨天换班
@@ -49,6 +49,19 @@ export const DEFAULT_RULES: RuleConfig[] = [
 export const BEHAVIOR_RULE_TYPES: RuleConfig['type'][] = ['balanceSwap', 'lockRest'];
 
 const norm = (name: string) => name.replace(/\s+/g, '');
+
+// 规则里填的班次文字拆成列表：“3-2、3-4，D” → ['3-2', '3-4', 'D']
+export function splitShiftNames(text: string): string[] {
+  return text
+    .split(/[、,，;；\s]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+const isWeekend = (date: DateStr) => {
+  const d = parseDate(date).getDay();
+  return d === 0 || d === 6;
+};
 
 const WEEKDAY_NAMES = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
@@ -158,15 +171,18 @@ export function describeRule(rule: RuleConfig): string {
     case 'nightWholeWeek':
       return `${rule.shifts.join('、')} 要周一到周日整周连上`;
     case 'noShiftOnWeekday':
-      return `${rule.weekdays.map((w) => WEEKDAY_NAMES[w]).join('、')}不能上 ${rule.shift}`;
+      return `${rule.weekdays.map((w) => WEEKDAY_NAMES[w]).join('、')}不能上 ${splitShiftNames(rule.shift).join('、')}`;
     case 'roundGroupLimit':
       return `${rule.shifts.join('、')} 每人每轮合计最多 ${rule.max} 个`;
     case 'minRestDays':
       return `每人每轮至少休 ${rule.normal} 天；上 ${rule.withShift} 的人至少休 ${rule.withShiftDays} 天`;
     case 'dailyHeadcount':
-      return rule.min === rule.max ? `${rule.shift} 每天 ${rule.min} 人` : `${rule.shift} 每天 ${rule.min}~${rule.max} 人`;
-    case 'dailyHeadcountEach':
-      return `${rule.shifts.join('、')} 各自每天 ${rule.min === rule.max ? rule.min : `${rule.min}~${rule.max}`} 人`;
+    case 'dailyHeadcountEach': {
+      const range = (min: number, max: number) => (min === max ? `${min}` : `${min}~${max}`);
+      const head = rule.type === 'dailyHeadcount' ? `${rule.shift} ` : `${rule.shifts.join('、')} 各自`;
+      if (!hasWeekendRange(rule)) return `${head}每天 ${range(rule.min, rule.max)} 人`;
+      return `${head}周一至周五每天 ${range(rule.min, rule.max)} 人，周六、周日每天 ${range(rule.weekendMin!, rule.weekendMax!)} 人`;
+    }
     case 'noConsecutiveShift':
       return `${rule.shift} 上一休一，不能连着两天上`;
     case 'comboLimit':
@@ -302,8 +318,9 @@ function evaluatePerson(ctx: RuleContext, rules: RuleConfig[], person: Person, c
         break;
       }
       case 'noShiftOnWeekday': {
+        const names = splitShiftNames(rule.shift).map(norm);
         roundRow.forEach((s, i) => {
-          if (s && norm(s.name) === norm(rule.shift) && rule.weekdays.includes(parseDate(ctx.dates[i]).getDay())) {
+          if (s && names.includes(norm(s.name)) && rule.weekdays.includes(parseDate(ctx.dates[i]).getDay())) {
             out.push({ ...base, dates: [ctx.dates[i]], message: `${WEEKDAY_NAMES[parseDate(ctx.dates[i]).getDay()]}不能上 ${s.name}`, group: `${rule.id}|${pid}`, amount: 1 });
           }
         });
@@ -359,20 +376,45 @@ function evaluatePerson(ctx: RuleContext, rules: RuleConfig[], person: Person, c
   }
 }
 
+export function hasWeekendRange(rule: { weekendMin?: number; weekendMax?: number }): boolean {
+  return typeof rule.weekendMin === 'number' && typeof rule.weekendMax === 'number';
+}
+
+export interface HeadcountLimit {
+  rule: RuleConfig;
+  shift: string;
+  min: number;
+  max: number;
+  weekendMin?: number;
+  weekendMax?: number;
+}
+
 // 每天人数类规则拆成 “班次 + 范围” 逐个检查
-export function headcountLimits(rules: RuleConfig[]): { rule: RuleConfig; shift: string; min: number; max: number }[] {
-  const out: { rule: RuleConfig; shift: string; min: number; max: number }[] = [];
+export function headcountLimits(rules: RuleConfig[]): HeadcountLimit[] {
+  const out: HeadcountLimit[] = [];
   for (const rule of rules) {
     if (!rule.enabled) continue;
-    if (rule.type === 'dailyHeadcount') out.push({ rule, shift: rule.shift, min: rule.min, max: rule.max });
-    if (rule.type === 'dailyHeadcountEach') for (const shift of rule.shifts) out.push({ rule, shift, min: rule.min, max: rule.max });
+    if (rule.type !== 'dailyHeadcount' && rule.type !== 'dailyHeadcountEach') continue;
+    const weekend = hasWeekendRange(rule) ? { weekendMin: rule.weekendMin, weekendMax: rule.weekendMax } : {};
+    const shifts = rule.type === 'dailyHeadcount' ? [rule.shift] : rule.shifts;
+    for (const shift of shifts) out.push({ rule, shift, min: rule.min, max: rule.max, ...weekend });
   }
   return out;
 }
 
+// 某一天适用的人数范围：周六、周日单独设置过的用周末的范围
+export function limitOn(limit: HeadcountLimit, date: DateStr): { min: number; max: number } {
+  if (isWeekend(date) && typeof limit.weekendMin === 'number' && typeof limit.weekendMax === 'number') {
+    return { min: limit.weekendMin, max: limit.weekendMax };
+  }
+  return { min: limit.min, max: limit.max };
+}
+
 function evaluateDaily(ctx: RuleContext, rules: RuleConfig[], dates: DateStr[], cells: Record<string, CellValue>, out: Violation[]) {
-  for (const { rule, shift, min, max } of headcountLimits(rules)) {
+  for (const limit of headcountLimits(rules)) {
+    const { rule, shift } = limit;
     for (const d of dates) {
+      const { min, max } = limitOn(limit, d);
       const count = ctx.people.filter((p) => {
         const s = shiftOf(ctx, cells, p.id, d);
         return s && norm(s.name) === norm(shift);

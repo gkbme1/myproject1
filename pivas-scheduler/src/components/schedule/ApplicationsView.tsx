@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { nextRoundDates } from '../../domain/applications';
 import { formatDateTime, shortDate, weekdayName } from '../../domain/dates';
-import type { AppData, LeaveApplication } from '../../domain/types';
+import type { AppData, LeaveApplication, Person } from '../../domain/types';
 import { levelLabel } from '../../domain/types';
 import { useAppStore } from '../../store/appStore';
+
+const NOTE_TYPE = '__note';
 
 const STATUS_TEXT = { pending: '待处理', approved: '已安排', rejected: '已拒绝' } as const;
 
@@ -23,7 +25,6 @@ export function ApplicationsView({ data }: { data: AppData }) {
   const peopleById = new Map(data.people.map((p) => [p.id, p]));
   const shiftsById = new Map(data.shifts.map((s) => [s.id, s]));
   const leaveShifts = data.shifts.filter((s) => s.category === 'leave' && !s.deleted).sort((a, b) => a.order - b.order);
-  const levels = [...data.levels].sort((a, b) => a.order - b.order);
   const order = new Map(apps.map((a, i) => [a.id, i + 1]));
   const person = data.people.find((p) => p.name === name.trim());
   const duplicate = !!person && apps.some((a) => a.personId === person.id && a.date === date && a.status === 'pending');
@@ -77,18 +78,7 @@ export function ApplicationsView({ data }: { data: AppData }) {
             register();
           }}
         >
-          <input className="input" list="apply-people" placeholder="申请人姓名" aria-label="申请人" value={name} onChange={(e) => setName(e.target.value)} style={{ width: 130 }} />
-          <datalist id="apply-people">
-            {levels.flatMap((l) =>
-              data.people
-                .filter((p) => p.levelId === l.id && p.status !== 'frozen')
-                .map((p) => (
-                  <option key={p.id} value={p.name}>
-                    {levelLabel(l)}
-                  </option>
-                )),
-            )}
-          </datalist>
+          <PersonPicker data={data} value={name} onChange={setName} />
           <select className="input" value={date} onChange={(e) => setDate(e.target.value)} aria-label="调休日期">
             {nextDates.map((d) => (
               <option key={d} value={d}>
@@ -96,7 +86,7 @@ export function ApplicationsView({ data }: { data: AppData }) {
               </option>
             ))}
           </select>
-          <input className="input" placeholder="备注（可选）" aria-label="备注" value={note} onChange={(e) => setNote(e.target.value)} style={{ width: 200 }} />
+          <input className="input" placeholder="备注，如 补国庆（会写进排班表）" aria-label="备注" value={note} onChange={(e) => setNote(e.target.value)} style={{ width: 230 }} />
           <button className="btn primary" type="submit" disabled={!person || duplicate}>
             登记
           </button>
@@ -171,7 +161,15 @@ export function ApplicationsView({ data }: { data: AppData }) {
                 </span>
                 <span>
                   {a.status === 'approved' && !undone(a) ? (
-                    <select className="input" style={{ height: 28 }} value={a.leaveShiftId} onChange={(e) => setApplicationType(a.id, e.target.value)} aria-label="调休类型">
+                    <select
+                      className="input"
+                      style={{ height: 28, maxWidth: 104 }}
+                      value={a.cellText ? NOTE_TYPE : a.leaveShiftId}
+                      onChange={(e) => e.target.value !== NOTE_TYPE && setApplicationType(a.id, e.target.value)}
+                      aria-label="调休类型"
+                      title={a.cellText ? '排班表里显示备注原文，按调休算' : undefined}
+                    >
+                      {a.cellText && <option value={NOTE_TYPE}>{a.cellText}</option>}
                       {leaveShifts.map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.name}
@@ -179,7 +177,7 @@ export function ApplicationsView({ data }: { data: AppData }) {
                       ))}
                     </select>
                   ) : (
-                    <span className="muted">{a.leaveShiftId ? shiftsById.get(a.leaveShiftId)?.name : '—'}</span>
+                    <span className="muted">{a.cellText || (a.leaveShiftId ? shiftsById.get(a.leaveShiftId)?.name : a.note ? `按备注：${a.note}` : '—')}</span>
                   )}
                 </span>
                 <span style={{ fontSize: 12, lineHeight: 1.6, padding: '4px 8px' }}>
@@ -199,5 +197,106 @@ export function ApplicationsView({ data }: { data: AppData }) {
         </section>
       )}
     </>
+  );
+}
+
+// 申请人选择：输入姓名筛选，下拉按级别分组列出全部人员，可滚动（系统自带的 datalist 在 Electron 里显示不全）
+function PersonPicker({ data, value, onChange }: { data: AppData; value: string; onChange(v: string): void }) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
+  const levels = [...data.levels].sort((a, b) => a.order - b.order);
+  const q = value.trim();
+  const groups = levels
+    .map((l) => ({
+      level: l,
+      people: data.people
+        .filter((p) => p.levelId === l.id && p.status !== 'frozen' && (!q || p.name.includes(q)))
+        .sort((a, b) => a.order - b.order),
+    }))
+    .filter((g) => g.people.length > 0);
+  const flat: Person[] = groups.flatMap((g) => g.people);
+
+  const pick = (p: Person) => {
+    onChange(p.name);
+    setOpen(false);
+  };
+  const move = (delta: number) => {
+    if (flat.length === 0) return;
+    const next = (active + delta + flat.length) % flat.length;
+    setActive(next);
+    listRef.current?.querySelector(`[data-index="${next}"]`)?.scrollIntoView({ block: 'nearest' });
+  };
+
+  return (
+    <div style={{ position: 'relative' }}>
+      <input
+        className="input"
+        placeholder="申请人姓名"
+        aria-label="申请人"
+        role="combobox"
+        aria-expanded={open}
+        value={value}
+        style={{ width: 130 }}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setActive(0);
+          setOpen(true);
+        }}
+        onFocus={() => setOpen(true)}
+        onClick={() => setOpen(true)}
+        onBlur={() => setOpen(false)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            if (!open) setOpen(true);
+            else move(1);
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            move(-1);
+          } else if (e.key === 'Escape') {
+            setOpen(false);
+          } else if (e.key === 'Enter' && open && flat[active] && flat[active].name !== q) {
+            e.preventDefault();
+            pick(flat[active]);
+          }
+        }}
+      />
+      {open && (
+        <div
+          ref={listRef}
+          role="listbox"
+          className="card"
+          style={{ position: 'absolute', top: '100%', left: 0, marginTop: 2, zIndex: 50, width: 220, maxHeight: 360, overflowY: 'auto', boxShadow: '0 8px 24px rgba(16,24,40,.16)', padding: '4px 0' }}
+          // 点列表时不让输入框失焦，否则还没选上列表就关了
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          {flat.length === 0 && <div className="muted" style={{ padding: '8px 12px' }}>没有匹配的人</div>}
+          {groups.map((g) => (
+            <div key={g.level.id}>
+              <div className="muted" style={{ padding: '6px 12px 2px', fontSize: 11, fontWeight: 600 }}>
+                {levelLabel(g.level)} · {g.people.length} 人
+              </div>
+              {g.people.map((p) => {
+                const i = flat.indexOf(p);
+                return (
+                  <div
+                    key={p.id}
+                    role="option"
+                    aria-selected={i === active}
+                    data-index={i}
+                    onMouseEnter={() => setActive(i)}
+                    onClick={() => pick(p)}
+                    style={{ padding: '5px 12px', fontSize: 13, cursor: 'pointer', background: i === active ? '#e8f0fe' : undefined, color: g.level.nameColor }}
+                  >
+                    {p.name}
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }

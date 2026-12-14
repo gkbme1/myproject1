@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useMemo, useRef, useState } from 'react';
 import { SaveIndicator } from '../components/SaveIndicator';
 import { formatDateTime, shortDate, weekdayName } from '../domain/dates';
 import { computeLeaveBalances } from '../domain/leaveBalance';
@@ -9,7 +9,7 @@ import { useAppStore } from '../store/appStore';
 
 const COLUMNS = '48px 100px 140px 110px 90px 90px 1fr';
 
-// 剩余假期：初始天数手工维护；不需要还班的调休每次扣 1 天（3-4/3-5/3-7 调休要还班，不扣）
+// 剩余假期：初始天数手工维护；每次调休扣 1 天
 export function LeavePage({ data }: { data: AppData }) {
   const setLeaveInitial = useAppStore((s) => s.setLeaveInitial);
   const balances = useMemo(() => computeLeaveBalances(data), [data]);
@@ -17,6 +17,8 @@ export function LeavePage({ data }: { data: AppData }) {
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
   const [batch, setBatch] = useState('');
+  const [batchHint, setBatchHint] = useState(false);
+  const batchRef = useRef<HTMLInputElement>(null);
 
   const levels = [...data.levels].sort((a, b) => a.order - b.order);
   const round = getRound(data);
@@ -29,7 +31,7 @@ export function LeavePage({ data }: { data: AppData }) {
     <>
       <header className="page-header compact">
         <h1>假期</h1>
-        <span className="muted">初始假期手工填写；每次不需要还班的调休扣 1 天，3-4 / 3-5 / 3-7 调休要还班，不扣</span>
+        <span className="muted">初始假期手工填写；每次调休扣 1 天</span>
         <div className="spacer" />
         <SaveIndicator />
       </header>
@@ -53,14 +55,33 @@ export function LeavePage({ data }: { data: AppData }) {
             onSubmit={(e) => {
               e.preventDefault();
               const n = Number(batch);
-              if (batch === '' || Number.isNaN(n)) return;
+              // 没填天数时按钮也能点：提示先填天数，并把光标放进输入框
+              if (batch.trim() === '' || Number.isNaN(n)) {
+                setBatchHint(true);
+                batchRef.current?.focus();
+                return;
+              }
               if (!window.confirm(`把下面列出的 ${people.length} 人的初始假期都设为 ${n} 天？`)) return;
               setLeaveInitial(Object.fromEntries(people.map((p) => [p.id, n])));
               setBatch('');
+              setBatchHint(false);
             }}
           >
-            <input className="input" type="number" placeholder="天数" aria-label="批量设置初始假期" value={batch} onChange={(e) => setBatch(e.target.value)} style={{ width: 70, height: 28 }} />
-            <button className="btn" type="submit" style={{ height: 28 }} disabled={batch === ''}>
+            {batchHint && <span style={{ color: 'var(--danger)', fontSize: 12 }}>先在右边填天数</span>}
+            <input
+              ref={batchRef}
+              className="input"
+              type="number"
+              placeholder="填天数"
+              aria-label="批量设置初始假期天数"
+              value={batch}
+              onChange={(e) => {
+                setBatch(e.target.value);
+                setBatchHint(false);
+              }}
+              style={{ width: 80, height: 28, borderColor: batchHint ? 'var(--danger)' : undefined }}
+            />
+            <button className="btn primary" type="submit" style={{ height: 28 }} title="把下面列出的人（按当前筛选）的初始假期都设成左边填的天数">
               批量设置初始假期
             </button>
           </form>

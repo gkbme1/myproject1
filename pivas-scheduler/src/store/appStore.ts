@@ -230,7 +230,7 @@ export const useAppStore = create<AppState>((set, get) => {
       updateData((data) => {
         const app = (data.leaveApplications ?? []).find((a) => a.id === id);
         if (!app) return data;
-        const apps = (data.leaveApplications ?? []).map((a) => (a.id === id ? { ...a, leaveShiftId } : a));
+        const apps = (data.leaveApplications ?? []).map((a) => (a.id === id ? { ...a, leaveShiftId, cellText: undefined } : a));
         const cs = data.changes.find((c) => c.id === app.changeSetId);
         if (!cs || cs.undone) return { ...data, leaveApplications: apps };
         const cells = currentCells(data, cs.roundId);

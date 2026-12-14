@@ -1,6 +1,6 @@
 import { canPersonWork } from './rules';
 import type { RuleContext } from './rulesEngine';
-import { checkChanges, getRules, headcountLimits, isWork } from './rulesEngine';
+import { checkChanges, getRules, headcountLimits, isWork, limitOn } from './rulesEngine';
 import type { CellChange, DateStr, Person, ShiftType } from './types';
 import { cellKey } from './types';
 
@@ -24,11 +24,11 @@ export type SameDayResult =
 
 const norm = (name: string) => name.replace(/\s+/g, '');
 
-// 这个班当天最多几个人（每天人数规则里最严的那条）；没有人数规则时为 Infinity
-export function dailyMax(ctx: RuleContext, shift: ShiftType): number {
+// 这个班当天最多几个人（每天人数规则里最严的那条，周末按周末的范围）；没有人数规则时为 Infinity
+export function dailyMax(ctx: RuleContext, shift: ShiftType, date: DateStr): number {
   return headcountLimits(getRules(ctx.data))
     .filter((l) => norm(l.shift) === norm(shift.name))
-    .reduce((m, l) => Math.min(m, l.max), Infinity);
+    .reduce((m, l) => Math.min(m, limitOn(l, date).max), Infinity);
 }
 
 export function holdersOn(ctx: RuleContext, date: DateStr, shift: ShiftType, exceptId?: string): Person[] {
@@ -44,7 +44,7 @@ export function sameDayChange(ctx: RuleContext, person: Person, date: DateStr, t
   const current = value && 'shiftId' in value ? ctx.shiftsById.get(value.shiftId) ?? null : null;
   if (current?.id === target.id) return { kind: 'free' };
 
-  const max = dailyMax(ctx, target);
+  const max = dailyMax(ctx, target, date);
   const holders = holdersOn(ctx, date, target, person.id);
   if (!Number.isFinite(max) || holders.length < max) return { kind: 'free' };
 

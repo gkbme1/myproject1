@@ -133,12 +133,14 @@ export type RuleConfig =
   | { id: string; type: 'maxConsecutiveWork'; enabled: boolean; severity: RuleSeverity; days: number; exemptNight: boolean }
   | { id: string; type: 'restAfterNight'; enabled: boolean; severity: RuleSeverity }
   | { id: string; type: 'nightWholeWeek'; enabled: boolean; severity: RuleSeverity; shifts: string[] }
+  // shift 可以写多个班次，用顿号或逗号分隔（如 “3-2、3-4、3-5、3-7、D”）
   | { id: string; type: 'noShiftOnWeekday'; enabled: boolean; severity: RuleSeverity; shift: string; weekdays: number[] }
   | { id: string; type: 'roundGroupLimit'; enabled: boolean; severity: RuleSeverity; shifts: string[]; max: number }
   | { id: string; type: 'minRestDays'; enabled: boolean; severity: RuleSeverity; normal: number; withShift: string; withShiftDays: number }
-  | { id: string; type: 'dailyHeadcount'; enabled: boolean; severity: RuleSeverity; shift: string; min: number; max: number }
+  // 每天人数：min/max 是周一到周五；weekendMin/weekendMax 有值时周六、周日单独按它判断（如 3 班周末可以多排）
+  | ({ id: string; type: 'dailyHeadcount'; enabled: boolean; severity: RuleSeverity; shift: string; min: number; max: number } & WeekendRange)
   // 一组班次各自每天的人数范围（如 2(1)、2(2)、3*、4-1… 每天 0~1 人）
-  | { id: string; type: 'dailyHeadcountEach'; enabled: boolean; severity: RuleSeverity; shifts: string[]; min: number; max: number }
+  | ({ id: string; type: 'dailyHeadcountEach'; enabled: boolean; severity: RuleSeverity; shifts: string[]; min: number; max: number } & WeekendRange)
   | { id: string; type: 'noConsecutiveShift'; enabled: boolean; severity: RuleSeverity; shift: string }
   // 几个班次各自有上限，合计还有上限（如 A≤3、T≤3、A+T≤5），放在一条规则里一起判断
   | { id: string; type: 'comboLimit'; enabled: boolean; severity: RuleSeverity; items: { shift: string; max: number }[]; totalMax: number }
@@ -150,6 +152,11 @@ export type RuleConfig =
   | { id: string; type: 'balanceSwap'; enabled: boolean; severity: RuleSeverity; shifts: string[] }
   // 休锁定：排好的“休”不参与调休联动（不会被拉来顶班）
   | { id: string; type: 'lockRest'; enabled: boolean; severity: RuleSeverity };
+
+export interface WeekendRange {
+  weekendMin?: number;
+  weekendMax?: number;
+}
 
 export interface AppSettings {
   operator: string; // 记在修改记录里的操作人
@@ -184,6 +191,7 @@ export interface LeaveApplication {
   summary?: string; // 通过时的顶班安排说明
   changeSetId?: string; // 通过时自动生成的修改记录
   leaveShiftId?: string; // 调休类型，默认“调休”，排班人员可改
+  cellText?: string; // 通过时格子里显示的文字（备注原文，如“补国庆”）；改调休类型后清掉
 }
 
 // 级别的显示名：级别在前、名称在括号里，如“级别1（技术员）”

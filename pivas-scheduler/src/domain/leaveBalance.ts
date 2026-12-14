@@ -2,8 +2,8 @@ import { currentCells } from './schedule';
 import type { AppData, CellValue, DateStr, PersonId } from './types';
 import { cellKey } from './types';
 
-// 剩余假期：初始天数手工维护；每次“不需要还班”的调休扣 1 天。
-// 3-4 / 3-5 / 3-7 这类调休后要还班的，不扣假期。被撤销的调休不算。
+// 剩余假期：初始天数手工维护；每次调休扣 1 天。
+// 被撤销的调休不算。
 
 export interface Deduction {
   changeSetId: string;
@@ -43,7 +43,7 @@ export function computeLeaveBalances(data: AppData): Map<PersonId, LeaveBalance>
     // 类型以格子现在的内容为准（排班人员可能后来把“调休”改成了“补国庆”）
     const now = data.rounds.some((r) => r.id === cs.roundId) ? cellsOf(cs.roundId)[cellKey(personId, date)] : null;
     const nowShift = now && 'shiftId' in now ? shiftsById.get(now.shiftId) : null;
-    const typeName = nowShift?.category === 'leave' ? nowShift.name : shiftsById.get(cs.leave.leaveShiftId)?.name ?? '调休';
+    const typeName = nowShift?.category === 'leave' ? (now && 'shiftId' in now && now.text) || nowShift.name : shiftsById.get(cs.leave.leaveShiftId)?.name ?? '调休';
     get(personId).deductions.push({
       changeSetId: cs.id,
       date,

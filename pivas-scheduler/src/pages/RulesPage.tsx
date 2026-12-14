@@ -1,5 +1,5 @@
 import { SaveIndicator } from '../components/SaveIndicator';
-import { BEHAVIOR_RULE_TYPES, DEFAULT_RULES, describeRule, getRules } from '../domain/rulesEngine';
+import { BEHAVIOR_RULE_TYPES, DEFAULT_RULES, describeRule, getRules, hasWeekendRange } from '../domain/rulesEngine';
 import type { AppData, RuleConfig } from '../domain/types';
 import { useAppStore } from '../store/appStore';
 
@@ -61,6 +61,29 @@ export function RulesPage({ data }: { data: AppData }) {
     </label>
   );
 
+  // 每天人数：周一至周五一组，勾上“周末单独设置”后周六、周日另设一组上下限
+  const headcount = (rule: Extract<RuleConfig, { type: 'dailyHeadcount' | 'dailyHeadcountEach' }>) => {
+    const split = hasWeekendRange(rule);
+    return (
+      <>
+        {num(rule, 'min', split ? '周一至周五 最少' : '每天最少')}
+        {num(rule, 'max', '最多')}
+        <label className="menu-row" style={{ gap: 4, fontSize: 12 }}>
+          <input
+            type="checkbox"
+            checked={split}
+            onChange={(e) =>
+              update(rule.id, (e.target.checked ? { weekendMin: rule.min, weekendMax: rule.max } : { weekendMin: undefined, weekendMax: undefined }) as Partial<RuleConfig>)
+            }
+          />
+          周六周日单独设置
+        </label>
+        {split && num(rule, 'weekendMin', '周六周日 最少')}
+        {split && num(rule, 'weekendMax', '最多')}
+      </>
+    );
+  };
+
   const weekdayPicker = (rule: RuleConfig & { weekdays: number[] }, label: string) => (
     <span className="menu-row" style={{ gap: 2, fontSize: 12 }}>
       <span className="muted">{label}</span>
@@ -113,8 +136,7 @@ export function RulesPage({ data }: { data: AppData }) {
         return (
           <>
             {list(rule, 'shifts', '班次')}
-            {num(rule, 'min', '每天最少')}
-            {num(rule, 'max', '最多')}
+            {headcount(rule)}
           </>
         );
       case 'noLeaveShift':
@@ -143,8 +165,7 @@ export function RulesPage({ data }: { data: AppData }) {
         return (
           <>
             {text(rule, 'shift', '班次')}
-            {num(rule, 'min', '每天最少')}
-            {num(rule, 'max', '最多')}
+            {headcount(rule)}
           </>
         );
       case 'minRestDays':
@@ -160,7 +181,7 @@ export function RulesPage({ data }: { data: AppData }) {
       case 'noShiftOnWeekday':
         return (
           <>
-            {text(rule, 'shift', '班次')}
+            {text(rule, 'shift', '班次（多个用顿号隔开）', 170)}
             {weekdayPicker(rule, '不能排在')}
           </>
         );

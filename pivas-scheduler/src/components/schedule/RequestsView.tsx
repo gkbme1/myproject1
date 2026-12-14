@@ -12,6 +12,11 @@ export function RequestsView({ view }: { view: ScheduleView }) {
   const leaves = view.changes.filter((c): c is ChangeSet & { leave: NonNullable<ChangeSet['leave']> } => !c.undone && !!c.leave);
   const name = (id: string | null) => (id ? view.peopleById.get(id)?.name ?? '?' : '—');
   const shift = (id: string) => view.shiftsById.get(id)?.name ?? '?';
+  // 类型：申请人那一格写进去的文字（如备注带过来的“补国庆”），没有时用班次名
+  const typeOf = (c: ChangeSet & { leave: NonNullable<ChangeSet['leave']> }) => {
+    const to = c.changes.find((ch) => ch.personId === c.leave.personId && ch.date === c.leave.date)?.to;
+    return (to && 'shiftId' in to && to.text) || shift(c.leave.leaveShiftId);
+  };
   const pending = leaves.filter((c) => c.leave.returnStatus === 'pending');
 
   const perPerson = new Map<string, number>();
@@ -50,7 +55,7 @@ export function RequestsView({ view }: { view: ScheduleView }) {
                   {shortDate(c.leave.date)} {weekdayName(c.leave.date)}
                 </button>
               </span>
-              <span>{shift(c.leave.leaveShiftId)}</span>
+              <span>{typeOf(c)}</span>
               <span>{shift(c.leave.fromShiftId)}</span>
               <span>{name(c.leave.coverPersonId)}</span>
               <span>

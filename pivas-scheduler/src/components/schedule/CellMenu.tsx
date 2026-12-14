@@ -66,7 +66,7 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
 
   // 当前是每天只有 1 个的班（如 3-7），直接换成别的班后当天这个班就没人上了，提醒一下
   const leftEmpty =
-    current && isWork(current) && dailyMax(view.ruleCtx, current) <= 1 && holdersOn(view.ruleCtx, date, current, person.id).length === 0
+    current && isWork(current) && dailyMax(view.ruleCtx, current, date) <= 1 && holdersOn(view.ruleCtx, date, current, person.id).length === 0
       ? [`换了以后当天 ${current.name} 没人上`]
       : [];
 
