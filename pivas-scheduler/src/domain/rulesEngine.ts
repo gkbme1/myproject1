@@ -1,6 +1,6 @@
 import { parseDate, roundDates } from './dates';
-import { currentCells, getRound } from './schedule';
-import type { AppData, CellChange, CellValue, DateStr, Person, PersonId, RuleConfig, RuleSeverity, Round, ShiftType } from './types';
+import { cellLastRole, currentCells, getRound } from './schedule';
+import type { AppData, CellChange, CellRole, CellValue, DateStr, Person, PersonId, RuleConfig, RuleSeverity, Round, ShiftType } from './types';
 import { cellKey } from './types';
 
 // 排班规则引擎。所有改班操作（手工改班、调休联动、还班）都用 checkChanges 判断
@@ -20,6 +20,8 @@ export const DEFAULT_RULES: RuleConfig[] = [
   { id: 'restAfterNight', type: 'restAfterNight', enabled: true, severity: 'hard' },
   { id: 'bangyeSunday', type: 'noShiftOnWeekday', enabled: true, severity: 'hard', shift: '帮夜', weekdays: [0] },
   { id: 'limit34567', type: 'roundGroupLimit', enabled: true, severity: 'hard', shifts: ['3-4', '3-5', '3-6', '3-7'], max: 2 },
+  { id: 'limit3457', type: 'roundGroupLimit', enabled: true, severity: 'hard', shifts: ['3-4', '3-5', '3-7'], max: 1 },
+  { id: 'limit3-6', type: 'roundGroupLimit', enabled: true, severity: 'hard', shifts: ['3-6'], max: 1 },
   { id: 'limitAT', type: 'comboLimit', enabled: true, severity: 'hard', items: [{ shift: 'A', max: 3 }, { shift: 'T', max: 3 }], totalMax: 5 },
   { id: 'nightWeek', type: 'nightWholeWeek', enabled: true, severity: 'soft', shifts: ['夜1', '夜2'] },
   { id: 'restDays', type: 'minRestDays', enabled: true, severity: 'soft', normal: 4, withShift: '帮夜', withShiftDays: 5 },
@@ -39,7 +41,7 @@ export const DEFAULT_RULES: RuleConfig[] = [
   { id: 'limit3-8', type: 'roundGroupLimit', enabled: true, severity: 'hard', shifts: ['3-8'], max: 1 },
   { id: 'noWeekend3-2', type: 'noShiftOnWeekday', enabled: true, severity: 'hard', shift: '3-2、3-4、3-5、3-7、D', weekdays: [6, 0] },
   { id: 'noLeaveWeekend', type: 'noLeaveOnWeekday', enabled: true, severity: 'hard', weekdays: [6, 0] },
-  { id: 'noLeave34567', type: 'noLeaveShift', enabled: true, severity: 'hard', shifts: ['3-4', '3-5', '3-6', '3-7'] },
+  { id: 'noLeave34567', type: 'noLeaveShift', enabled: true, severity: 'hard', shifts: ['3-4', '3-5', '3-6', '3-7', '夜1', '夜2', '帮夜'] },
   // 3-4~3-7 已经不能调休，不需要跨天换班
   { id: 'balanceSwap', type: 'balanceSwap', enabled: true, severity: 'hard', shifts: ['A', 'T', '3-8'] },
   { id: 'lockRest', type: 'lockRest', enabled: true, severity: 'hard' },
@@ -113,9 +115,12 @@ export function upgradeRules(saved: RuleConfig[]): RuleConfig[] {
   }
   // 3(10) 班次已删除，它的规则一起去掉（3-8 的规则由下面补上）
   rules = rules.filter((r) => !REMOVED_RULE_IDS.includes(r.id));
-  for (const def of DEFAULT_RULES) {
-    if (!ids.has(def.id)) rules.push({ ...def });
-  }
+  // 新增的规则插在默认顺序里前一条的后面，相关的规则挨在一起
+  DEFAULT_RULES.forEach((def, i) => {
+    if (ids.has(def.id)) return;
+    const prev = i > 0 ? rules.findIndex((r) => r.id === DEFAULT_RULES[i - 1].id) : -1;
+    rules.splice(prev >= 0 ? prev + 1 : rules.length, 0, { ...def });
+  });
   return rules;
 }
 
@@ -171,9 +176,9 @@ export function describeRule(rule: RuleConfig): string {
     case 'nightWholeWeek':
       return `${rule.shifts.join('、')} 要周一到周日整周连上`;
     case 'noShiftOnWeekday':
-      return `${rule.weekdays.map((w) => WEEKDAY_NAMES[w]).join('、')}不能上 ${splitShiftNames(rule.shift).join('、')}`;
+      return `${rule.weekdays.map((w) => WEEKDAY_NAMES[w]).join('、')}不上 ${splitShiftNames(rule.shift).join('、')}`;
     case 'roundGroupLimit':
-      return `${rule.shifts.join('、')} 每人每轮合计最多 ${rule.max} 个`;
+      return `${rule.shifts.join('、')} 每人每轮${rule.shifts.length > 1 ? '合计' : ''}最多 ${rule.max} 个`;
     case 'minRestDays':
       return `每人每轮至少休 ${rule.normal} 天；上 ${rule.withShift} 的人至少休 ${rule.withShiftDays} 天`;
     case 'dailyHeadcount':
@@ -190,7 +195,7 @@ export function describeRule(rule: RuleConfig): string {
     case 'noLeaveOnWeekday':
       return `${rule.weekdays.map((w) => WEEKDAY_NAMES[w]).join('、')}不能申请调休`;
     case 'noLeaveShift':
-      return `${rule.shifts.join('、')} 不能申请调休（数量限制照旧）`;
+      return `${rule.shifts.join('、')} 不能申请调休，也不能换班（排好后要动，先删除班次；被动接到的不限制）`;
     case 'balanceSwap':
       return `跨天换班：接了 ${rule.shifts.join('、')} 的人，自动在另一天把同样的班换给对方，保证一进一出`;
     case 'lockRest':
@@ -218,6 +223,7 @@ export interface RuleContext {
   prevCells: Record<string, CellValue>;
   shiftsById: Map<string, ShiftType>;
   people: Person[];
+  roles: Record<string, CellRole>; // 每个格子最近一次改动时的角色：主动调休 / 被动接班 / 手工
 }
 
 const LOOK_BACK_DAYS = 7;
@@ -243,6 +249,7 @@ export function buildRuleContext(data: AppData, cells?: Record<string, CellValue
     prevDates: prevAll.slice(-LOOK_BACK_DAYS),
     prevCells: prev ? currentCells(data, prev.id) : {},
     shiftsById: new Map(data.shifts.map((s) => [s.id, s])),
+    roles: cellLastRole(data, round.id),
     people: roundPeopleIds.map((id) => peopleById.get(id)).filter((p): p is Person => !!p && p.status !== 'frozen'),
   };
 }
@@ -321,7 +328,7 @@ function evaluatePerson(ctx: RuleContext, rules: RuleConfig[], person: Person, c
         const names = splitShiftNames(rule.shift).map(norm);
         roundRow.forEach((s, i) => {
           if (s && names.includes(norm(s.name)) && rule.weekdays.includes(parseDate(ctx.dates[i]).getDay())) {
-            out.push({ ...base, dates: [ctx.dates[i]], message: `${WEEKDAY_NAMES[parseDate(ctx.dates[i]).getDay()]}不能上 ${s.name}`, group: `${rule.id}|${pid}`, amount: 1 });
+            out.push({ ...base, dates: [ctx.dates[i]], message: `${WEEKDAY_NAMES[parseDate(ctx.dates[i]).getDay()]}不上 ${s.name}`, group: `${rule.id}|${pid}`, amount: 1 });
           }
         });
         break;

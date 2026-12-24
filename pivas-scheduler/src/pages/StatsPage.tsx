@@ -2,11 +2,12 @@ import { useState } from 'react';
 import { SaveIndicator } from '../components/SaveIndicator';
 import { useScheduleView } from '../components/schedule/useScheduleView';
 import { roundDates, shortDate } from '../domain/dates';
+import { computeBalances, isAnnual, leaveOf, leaveYearOn, getLeaveConfig } from '../domain/leave';
 import { isWork } from '../domain/rulesEngine';
 import type { AppData, LevelId } from '../domain/types';
 import { cellKey, levelLabel } from '../domain/types';
 
-const COLUMNS = '40px 90px 90px repeat(9, minmax(56px, 1fr)) minmax(180px, 2fr)';
+const COLUMNS = '40px 90px 90px repeat(14, minmax(52px, 1fr)) minmax(180px, 2fr)';
 const LIMITED = ['3-4', '3-5', '3-6', '3-7'];
 
 // 本轮每人的班次统计：上班、休息、夜班、A/T、3-4~3-7、被改动次数和规则问题
@@ -14,6 +15,10 @@ export function StatsPage({ data }: { data: AppData }) {
   const view = useScheduleView(data);
   const [levelFilter, setLevelFilter] = useState<LevelId | 'all'>('all');
   const dates = roundDates(view.round.startDate, view.round.days);
+
+  const lastDate = dates[dates.length - 1];
+  const balances = computeBalances(data, lastDate);
+  const leaveYear = leaveYearOn(getLeaveConfig(data), lastDate);
 
   const changedCount = new Map<string, number>();
   for (const cs of view.changes) {
@@ -25,6 +30,10 @@ export function StatsPage({ data }: { data: AppData }) {
     .filter((p) => levelFilter === 'all' || p.levelId === levelFilter)
     .map((p) => {
       const shifts = dates.map((d) => view.shiftOfCell(view.cells[cellKey(p.id, d)]));
+      // 本轮休的假，按扣的是哪种假分开
+      const refs = dates.map((d) => leaveOf(view.cells[cellKey(p.id, d)])).filter((r) => !!r);
+      const own = refs.filter((r) => r!.mode === 'own');
+      const annual = own.filter((r) => isAnnual(r!.typeId)).length;
       const count = (pred: (name: string) => boolean) => shifts.filter((s) => s && pred(s.name)).length;
       const problems = view.violations.filter((v) => v.personId === p.id);
       return {
@@ -32,6 +41,10 @@ export function StatsPage({ data }: { data: AppData }) {
         work: shifts.filter(isWork).length,
         off: shifts.filter((s) => s?.category === 'off').length,
         leave: shifts.filter((s) => s?.category === 'leave').length,
+        statutory: own.length - annual,
+        annual,
+        borrowed: refs.length - own.length,
+        balance: balances.get(p.id),
         night: shifts.filter((s) => s?.timeSlot === 'night' && s.name !== '帮夜').length,
         bangye: count((n) => n === '帮夜'),
         a: count((n) => n === 'A'),
@@ -65,17 +78,22 @@ export function StatsPage({ data }: { data: AppData }) {
             </button>
           ))}
           <div className="spacer" />
-          <span className="muted">红字 = 超出规则限制；“问题”一列是规则检查发现的违规和提示</span>
+          <span className="muted">剩余假期为 {leaveYear.id} 年度、截止 {shortDate(lastDate)}；红字 = 超出规则限制；“问题”一列是规则检查发现的违规和提示</span>
         </div>
         <div className="card" style={{ overflowX: 'auto' }}>
-          <div style={{ minWidth: 1000 }}>
+          <div style={{ minWidth: 1280 }}>
             <div className="table-row table-head" style={{ gridTemplateColumns: COLUMNS }}>
               <span>序号</span>
               <span>姓名</span>
               <span>级别</span>
               <span className="center">上班</span>
               <span className="center">休息</span>
-              <span className="center">调休/补休</span>
+              <span className="center">法定假</span>
+              <span className="center">年休假</span>
+              <span className="center">借休</span>
+              <span className="center" title="补休、导入时没对应到假期的调休等，没有扣假">未扣假</span>
+              <span className="center">剩余法定</span>
+              <span className="center">剩余年假</span>
               <span className="center">夜1/夜2</span>
               <span className="center">帮夜</span>
               <span className="center">A</span>
@@ -91,12 +109,17 @@ export function StatsPage({ data }: { data: AppData }) {
                 <span className="muted">{view.levelsById.get(r.person.levelId)?.shortName}</span>
                 <span className="center">{r.work}</span>
                 <span className="center" style={warnCell(r.off + r.leave < 4)}>{r.off}</span>
-                <span className="center">{r.leave || ''}</span>
+                <span className="center">{r.statutory || ''}</span>
+                <span className="center">{r.annual || ''}</span>
+                <span className="center">{r.borrowed || ''}</span>
+                <span className="center">{r.leave - r.statutory - r.annual - r.borrowed || ''}</span>
+                <span className="center" style={warnCell((r.balance?.statutoryLeft ?? 0) < 0)}>{r.balance?.statutoryLeft}</span>
+                <span className="center" style={warnCell((r.balance?.annualLeft ?? 0) < 0)}>{r.balance?.annualLeft}</span>
                 <span className="center">{r.night || ''}</span>
                 <span className="center">{r.bangye || ''}</span>
                 <span className="center" style={warnCell(r.a > 3)}>{r.a || ''}</span>
                 <span className="center" style={warnCell(r.t > 3)}>{r.t || ''}</span>
-                <span className="center" style={warnCell(r.limited > 2)}>{r.limited || ''}</span>
+                <span className="center" style={warnCell(r.problems.some((v) => ['limit34567', 'limit3457', 'limit3-6'].includes(v.ruleId)))}>{r.limited || ''}</span>
                 <span className="center">{r.changed || ''}</span>
                 <span style={{ fontSize: 12 }}>
                   {r.problems.map((v, i) => (

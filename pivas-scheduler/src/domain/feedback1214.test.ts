@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { newApplication, nextRoundDates, processApplications } from './applications';
-import { computeLeaveBalances } from './leaveBalance';
+import { computeBalances } from './leave';
 import { generateNextRound } from './rounds';
 import { buildRuleContext, checkChanges, describeRule, evaluate, getRules, splitShiftNames } from './rulesEngine';
 import { dailyMax } from './sameDaySwap';
@@ -35,7 +35,7 @@ describe('问题1：周六周日不能上的班次可以填多个', () => {
       const w = checkChanges(ctx, [{ personId: p.id, date: mon, from: ctx.cells[cellKey(p.id, mon)] ?? null, to: { shiftId: shift(data, name).id }, role: 'manual' }]);
       expect(w.hard.some((v) => v.ruleId === 'noWeekend3-2'), name).toBe(false);
     }
-    expect(describeRule(getRules(data).find((r) => r.id === 'noWeekend3-2')!)).toBe('周六、周日不能上 3-2、3-4、3-5、3-7、D');
+    expect(describeRule(getRules(data).find((r) => r.id === 'noWeekend3-2')!)).toBe('周六、周日不上 3-2、3-4、3-5、3-7、D');
   });
 });
 
@@ -99,11 +99,11 @@ describe('问题4：调休申请的备注带进下一轮排班表', () => {
     expect(app.cellText).toBe('补国庆');
     const cell = currentCells(result.data, round.id)[cellKey(workers[0], day)];
     expect(cell).toMatchObject({ shiftId: shift(next, '调休').id, text: '补国庆' });
-    const b = computeLeaveBalances(result.data).get(workers[0])!;
-    expect(b.deductions.map((d) => d.typeName)).toEqual(['补国庆']);
+    const b = computeBalances(result.data, day).get(workers[0])!;
+    expect(b.uses.map((u) => [u.text, u.ref.typeId])).toEqual([['补国庆', '2026:national1']]);
   });
 
-  it('备注正好是已有的调休类班次（补五一）时直接用那个班次；没写备注时仍是“调休”', () => {
+  it('备注正好是已有的调休类班次（补五一）时直接用那个班次；没写备注时按扣减顺序自动用最早的法定假', () => {
     const { next, round, day, workers } = setup();
     next.leaveApplications = [
       { ...newApplication(workers[0], day, '补五一'), registeredAt: '2026-12-14T08:00:00.000Z' },
@@ -111,9 +111,9 @@ describe('问题4：调休申请的备注带进下一轮排班表', () => {
     ];
     const result = processApplications(next, round.id);
     const cells = currentCells(result.data, round.id);
-    expect(cells[cellKey(workers[0], day)]).toEqual({ shiftId: shift(next, '补五一').id });
+    expect(cells[cellKey(workers[0], day)]).toMatchObject({ shiftId: shift(next, '补五一').id, leave: { typeId: '2026:labor1' } });
     expect(result.approved).toBe(2);
-    expect(cells[cellKey(workers[1], day)]).toEqual({ shiftId: shift(next, '调休').id });
+    expect(cells[cellKey(workers[1], day)]).toMatchObject({ shiftId: shift(next, '补元旦').id, leave: { typeId: '2026:yuandan' } });
   });
 });
 

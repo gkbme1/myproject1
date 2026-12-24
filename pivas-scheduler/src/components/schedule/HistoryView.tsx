@@ -12,6 +12,7 @@ const KIND_NAMES: Record<ChangeKind, string> = {
   delete: '删除班次',
   custom: '自定义内容',
   longLeave: '长假分配',
+  fillLeave: '填入假期',
   import: '导入',
 };
 
@@ -22,6 +23,7 @@ const KIND_BADGE: Record<ChangeKind, string> = {
   delete: 'red',
   custom: 'gray',
   longLeave: 'warn',
+  fillLeave: 'blue',
   import: 'gray',
 };
 
@@ -31,6 +33,8 @@ export function HistoryView({ data, view }: { data: AppData; view: ScheduleView 
   const clearFocus = useAppStore((s) => s.clearHistoryFocus);
   const [kindFilter, setKindFilter] = useState<ChangeKind | 'all'>('all');
   const [personFilter, setPersonFilter] = useState('all');
+
+  const [showFilters, setShowFilters] = useState(false);
 
   const lastApplied = lastAppliedIndex(view.changes);
   const lastAppliedId = lastApplied >= 0 ? view.changes[lastApplied].id : null;
@@ -89,6 +93,11 @@ export function HistoryView({ data, view }: { data: AppData; view: ScheduleView 
       <section className="card" style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div className="menu-row" style={{ gap: 8 }}>
           <h2 style={{ margin: '0 8px 0 0', fontSize: 16 }}>本轮全部修改</h2>
+          <button className={'chip' + (kindFilter !== 'all' || personFilter !== 'all' ? ' on' : '')} onClick={() => setShowFilters(!showFilters)} aria-expanded={showFilters}>
+            筛选{kindFilter !== 'all' ? `：${KIND_NAMES[kindFilter]}` : ''}{personFilter !== 'all' ? `：${view.peopleById.get(personFilter)?.name ?? ''}` : ''} {showFilters ? '▴' : '▾'}
+          </button>
+          {showFilters && (
+          <>
           <button className={'chip' + (kindFilter === 'all' ? ' on' : '')} onClick={() => setKindFilter('all')}>
             全部 {view.changes.length}
           </button>
@@ -109,6 +118,8 @@ export function HistoryView({ data, view }: { data: AppData; view: ScheduleView 
               ))}
             </select>
           </label>
+          </>
+          )}
         </div>
 
         {items.length === 0 && <div className="muted" style={{ padding: '24px 0', textAlign: 'center', fontSize: 13 }}>本轮还没有修改。在排班表里点格子就可以改班、调休。</div>}

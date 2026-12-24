@@ -14,6 +14,7 @@ export function NextRoundDialog({ data, onClose }: { data: AppData; onClose(): v
   const pendingApps = (data.leaveApplications ?? []).filter((a) => a.status === 'pending' && a.date >= startDate && a.date <= endDate);
   const [processApps, setProcessApps] = useState(true);
   const [returnLetters, setReturnLetters] = useState(true);
+  const [fillBlanks, setFillBlanks] = useState(true);
   const current = getRound(data);
   const result = useMemo(() => generateNextRound(data, { useModified }), [data, useModified]);
   const peopleById = new Map(data.people.map((p) => [p.id, p]));
@@ -33,7 +34,7 @@ export function NextRoundDialog({ data, onClose }: { data: AppData; onClose(): v
         <div className="menu-note" style={{ fontSize: 12, lineHeight: 1.8 }}>
           按“班不动、人滚动”生成：每个级别里，排班表每一行的班次规律不变，人往下挪一行，最后一个人挪到第一行。
           {locked.length > 0 && <>锁行 / 冻结的人留在原来那一行：{locked.map((p) => p!.name).join('、')}。</>}
-          调休、补休这些个人的休假不跟着行走，新一轮里会变成空白格，需要再安排。
+          调休、补休这些个人的休假不跟着行走，新一轮里会变成空白格，按下面勾选的顺序再安排。
         </div>
 
         <fieldset style={{ border: 0, padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -61,15 +62,24 @@ export function NextRoundDialog({ data, onClose }: { data: AppData; onClose(): v
           </div>
         </div>
 
-        <label className="menu-row" style={{ fontSize: 13, fontWeight: 500 }}>
+        <label className="check-line">
           <input type="checkbox" checked={returnLetters} onChange={(e) => setReturnLetters(e.target.checked)} />
           先把别的级别（如级别2）上的 B、C、D 等字母班还给药师的空白格，让出空白格接其他人的调休（记成一条修改，可撤销）
         </label>
         {pendingApps.length > 0 && (
-          <label className="menu-row" style={{ fontSize: 13, fontWeight: 500 }}>
+          <label className="check-line">
             <input type="checkbox" checked={processApps} onChange={(e) => setProcessApps(e.target.checked)} />
             按登记先后自动安排“下一轮调休申请表”里的 {pendingApps.length} 条申请
           </label>
+        )}
+        <label className="check-line">
+          <input type="checkbox" checked={fillBlanks} onChange={(e) => setFillBlanks(e.target.checked)} />
+          最后剩下的空白格自动填入每人可以用的假期（先法定假、后年休假），并扣减剩余假期；没有假的仍留空白
+        </label>
+        {fillBlanks && !data.leaveQuota && (
+          <div className="menu-note" style={{ color: 'var(--warn)', background: '#fff7ed' }}>
+            还没有维护过每人的初始假期，会按每人 13 天法定假、5 天年休假计算。建议先到左侧“假期”页核对。
+          </div>
         )}
         <div className="menu-row" style={{ justifyContent: 'flex-end' }}>
           <button className="btn" onClick={onClose}>
@@ -78,7 +88,7 @@ export function NextRoundDialog({ data, onClose }: { data: AppData; onClose(): v
           <button
             className="btn primary"
             onClick={() => {
-              addRound(result.round, processApps && pendingApps.length > 0, returnLetters);
+              addRound(result.round, processApps && pendingApps.length > 0, returnLetters, fillBlanks);
               onClose();
             }}
           >

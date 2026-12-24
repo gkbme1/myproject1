@@ -1,11 +1,12 @@
-import { useMemo, useRef, useState } from 'react';
+import { Fragment, useMemo, useRef, useState } from 'react';
 import { nextRoundDates } from '../../domain/applications';
 import { formatDateTime, shortDate, weekdayName } from '../../domain/dates';
 import type { AppData, LeaveApplication, Person } from '../../domain/types';
-import { levelLabel } from '../../domain/types';
+import { cellKey, levelLabel } from '../../domain/types';
+import { describeLeaveRef, LeaveBook } from '../../domain/leave';
+import type { LeaveOption } from '../../domain/leave';
+import { LeaveChooser } from '../LeaveChooser';
 import { useAppStore } from '../../store/appStore';
-
-const NOTE_TYPE = '__note';
 
 const STATUS_TEXT = { pending: '待处理', approved: '已安排', rejected: '已拒绝' } as const;
 
@@ -14,20 +15,29 @@ export function ApplicationsView({ data }: { data: AppData }) {
   const addApplication = useAppStore((s) => s.addApplication);
   const removeApplication = useAppStore((s) => s.removeApplication);
   const clearApplications = useAppStore((s) => s.clearApplications);
-  const setApplicationType = useAppStore((s) => s.setApplicationType);
+  const setApplicationLeave = useAppStore((s) => s.setApplicationLeave);
 
   const apps = useMemo(() => [...(data.leaveApplications ?? [])].sort((a, b) => a.registeredAt.localeCompare(b.registeredAt)), [data.leaveApplications]);
   const nextDates = nextRoundDates(data);
   const [name, setName] = useState('');
   const [date, setDate] = useState(nextDates[0]);
-  const [note, setNote] = useState('');
+  const [picked, setPicked] = useState<LeaveOption | null>(null); // 手动选的假；没选时按扣减顺序自动填
+  const [noteEdit, setNoteEdit] = useState<string | null>(null); // 手动改过的备注文字
+  const [editing, setEditing] = useState<string | null>(null);
 
   const peopleById = new Map(data.people.map((p) => [p.id, p]));
-  const shiftsById = new Map(data.shifts.map((s) => [s.id, s]));
-  const leaveShifts = data.shifts.filter((s) => s.category === 'leave' && !s.deleted).sort((a, b) => a.order - b.order);
   const order = new Map(apps.map((a, i) => [a.id, i + 1]));
   const person = data.people.find((p) => p.name === name.trim());
   const duplicate = !!person && apps.some((a) => a.personId === person.id && a.date === date && a.status === 'pending');
+
+  const auto = useMemo(() => (person ? new LeaveBook(data).next(person.id, date) : null), [data, person, date]);
+  const chosen = picked ?? auto;
+  const note = noteEdit ?? chosen?.text ?? '';
+  // 换了人或日期，重新自动填
+  const resetChoice = () => {
+    setPicked(null);
+    setNoteEdit(null);
+  };
 
   // 表格的行：下一轮的 14 天，加上以前登记过、还没清除的日期
   const rows = Array.from(new Set([...nextDates, ...apps.map((a) => a.date)])).sort();
@@ -42,10 +52,10 @@ export function ApplicationsView({ data }: { data: AppData }) {
   };
 
   const register = () => {
-    if (!person || duplicate) return;
-    addApplication(person.id, date, note.trim());
+    if (!person || duplicate || !chosen) return;
+    addApplication(person.id, date, note.trim() || chosen.text, chosen.ref ?? undefined);
     setName('');
-    setNote('');
+    resetChoice();
   };
 
   const counts = { pending: 0, approved: 0, rejected: 0 };
@@ -57,7 +67,7 @@ export function ApplicationsView({ data }: { data: AppData }) {
         <div className="menu-row" style={{ gap: 14 }}>
           <h2 style={{ margin: 0, fontSize: 16 }}>下一轮调休申请表</h2>
           <span className="muted" style={{ fontSize: 13 }}>
-            下一轮 {shortDate(nextDates[0])} ~ {shortDate(nextDates[nextDates.length - 1])}。点“生成下一轮”时按登记先后自动安排：能安排的蓝底，安排不了的红底并写明原因。
+            下一轮 {shortDate(nextDates[0])} ~ {shortDate(nextDates[nextDates.length - 1])}。点“生成下一轮”时按登记先后自动安排：能安排的蓝底，安排不了的红底并写明原因。登记后先占用假期，被拒绝自动退回。
           </span>
           <div className="spacer" />
           <span style={{ fontSize: 13 }}>
@@ -78,21 +88,35 @@ export function ApplicationsView({ data }: { data: AppData }) {
             register();
           }}
         >
-          <PersonPicker data={data} value={name} onChange={setName} />
-          <select className="input" value={date} onChange={(e) => setDate(e.target.value)} aria-label="调休日期">
+          <PersonPicker data={data} value={name} onChange={(v) => (setName(v), resetChoice())} />
+          <select className="input" value={date} onChange={(e) => (setDate(e.target.value), resetChoice())} aria-label="调休日期">
             {nextDates.map((d) => (
               <option key={d} value={d}>
                 {shortDate(d)} {weekdayName(d)}
               </option>
             ))}
           </select>
-          <input className="input" placeholder="备注，如 补国庆（会写进排班表）" aria-label="备注" value={note} onChange={(e) => setNote(e.target.value)} style={{ width: 230 }} />
-          <button className="btn primary" type="submit" disabled={!person || duplicate}>
+          <input className="input" placeholder="备注，自动填（会写进排班表）" aria-label="备注" value={note} onChange={(e) => setNoteEdit(e.target.value)} style={{ width: 230 }} />
+          <button className="btn primary" type="submit" disabled={!person || duplicate || !chosen}>
             登记
           </button>
           {name.trim() && !person && <span className="muted" style={{ color: 'var(--danger)' }}>没有这个人</span>}
           {duplicate && <span className="muted" style={{ color: 'var(--danger)' }}>这个人这一天已经登记过</span>}
+          {chosen?.ref && <span className="muted">{describeLeaveRef(data, chosen.ref)}{picked ? '' : '（自动）'}</span>}
         </form>
+        {person && (
+          <LeaveChooser
+            key={person.id + date}
+            data={data}
+            personId={person.id}
+            date={date}
+            selected={chosen}
+            onPick={(o) => {
+              setPicked(o);
+              setNoteEdit(null);
+            }}
+          />
+        )}
       </section>
 
       <section className="card" style={{ overflowX: 'auto' }}>
@@ -131,23 +155,24 @@ export function ApplicationsView({ data }: { data: AppData }) {
       {apps.length > 0 && (
         <section className="card" style={{ overflowX: 'auto' }}>
           <div style={{ minWidth: 1000 }}>
-            <div className="table-row table-head" style={{ gridTemplateColumns: '48px 80px 100px 80px 110px 1fr 110px 60px' }}>
+            <div className="table-row table-head" style={{ gridTemplateColumns: '48px 80px 100px 80px 140px 1fr 110px 84px' }}>
               <span>序号</span>
               <span>申请人</span>
               <span>日期</span>
               <span>状态</span>
-              <span>调休类型</span>
+              <span>扣的假期</span>
               <span>安排结果 / 拒绝原因</span>
               <span>登记时间</span>
               <span />
             </div>
             {apps.map((a) => (
+              <Fragment key={a.id}>
               <div
-                key={a.id}
                 className="table-row"
                 style={{
-                  gridTemplateColumns: '48px 80px 100px 80px 110px 1fr 110px 60px',
+                  gridTemplateColumns: '48px 80px 100px 80px 140px 1fr 110px 84px',
                   fontSize: 13,
+                  minHeight: 44,
                   background: undone(a) ? '#f7f9fb' : a.status === 'approved' ? '#e8f0fe' : a.status === 'rejected' ? '#fdecec' : '#fff',
                 }}
               >
@@ -159,25 +184,13 @@ export function ApplicationsView({ data }: { data: AppData }) {
                 <span style={{ fontWeight: 700, color: a.status === 'approved' ? '#1d4ed8' : a.status === 'rejected' ? '#b42318' : 'var(--ink-2)' }}>
                   {undone(a) ? '已撤销' : STATUS_TEXT[a.status]}
                 </span>
-                <span>
-                  {a.status === 'approved' && !undone(a) ? (
-                    <select
-                      className="input"
-                      style={{ height: 28, maxWidth: 104 }}
-                      value={a.cellText ? NOTE_TYPE : a.leaveShiftId}
-                      onChange={(e) => e.target.value !== NOTE_TYPE && setApplicationType(a.id, e.target.value)}
-                      aria-label="调休类型"
-                      title={a.cellText ? '排班表里显示备注原文，按调休算' : undefined}
-                    >
-                      {a.cellText && <option value={NOTE_TYPE}>{a.cellText}</option>}
-                      {leaveShifts.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <span className="muted">{a.cellText || (a.leaveShiftId ? shiftsById.get(a.leaveShiftId)?.name : a.note ? `按备注：${a.note}` : '—')}</span>
+                <span title={a.leave ? describeLeaveRef(data, a.leave) : undefined}>
+                  <b>{a.note || a.cellText || '—'}</b>
+                  {a.status === 'rejected' && a.leave && <span className="muted">（已退回）</span>}
+                  {(a.status === 'pending' || (a.status === 'approved' && !undone(a))) && (
+                    <button className="menu-link" style={{ padding: 0, color: 'var(--primary)', fontSize: 12 }} onClick={() => setEditing(editing === a.id ? null : a.id)}>
+                      {editing === a.id ? '收起' : '改假期 / 借休'}
+                    </button>
                   )}
                 </span>
                 <span style={{ fontSize: 12, lineHeight: 1.6, padding: '4px 8px' }}>
@@ -186,12 +199,28 @@ export function ApplicationsView({ data }: { data: AppData }) {
                 <span className="muted">{formatDateTime(a.registeredAt)}</span>
                 <span>
                   {a.status === 'pending' && (
-                    <button className="btn" style={{ height: 26 }} onClick={() => removeApplication(a.id)}>
+                    <button className="btn" style={{ height: 26, padding: '0 10px', whiteSpace: 'nowrap' }} onClick={() => removeApplication(a.id)}>
                       删除
                     </button>
                   )}
                 </span>
               </div>
+              {editing === a.id && (
+                <div style={{ padding: '8px 16px', background: '#f7f9fb', borderBottom: '1px solid var(--line-soft)' }}>
+                  <LeaveChooser
+                    data={data}
+                    personId={a.personId}
+                    date={a.date}
+                    exclude={a.status === 'pending' ? { applicationId: a.id } : { cell: cellKey(a.personId, a.date) }}
+                    selected={{ ref: a.leave ?? null, text: a.note, label: '' }}
+                    onPick={(o) => {
+                      setApplicationLeave(a.id, o);
+                      setEditing(null);
+                    }}
+                  />
+                </div>
+              )}
+              </Fragment>
             ))}
           </div>
         </section>

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { shortDate, weekdayName } from '../../domain/dates';
 import { planLongLeave } from '../../domain/longLeave';
+import type { LeavePlan } from '../../domain/plans';
 import type { AppData, Person } from '../../domain/types';
 import { useAppStore } from '../../store/appStore';
 import type { ScheduleView } from './useScheduleView';
@@ -11,13 +12,18 @@ export function LongLeaveDialog({ data, view, person, onClose }: { data: AppData
   const commitChange = useAppStore((s) => s.commitChange);
   const [fromDate, setFromDate] = useState(view.dates[0]);
   const [allowRest, setAllowRest] = useState(false);
-  const result = useMemo(() => planLongLeave(data, person.id, fromDate, allowRest), [data, person.id, fromDate, allowRest]);
+  const [picks, setPicks] = useState<Record<string, number>>({}); // 人工换过分法的日期
+  const result = useMemo(() => planLongLeave(data, person.id, fromDate, allowRest, picks), [data, person.id, fromDate, allowRest, picks]);
 
   const nameOf = (id: string) => view.peopleById.get(id)?.name ?? '?';
   const shiftName = (id: string) => view.shiftsById.get(id)?.name ?? '?';
   const done = result.days.filter((d) => d.status !== 'none');
   const rest = result.days.filter((d) => d.status === 'rest');
   const none = result.days.filter((d) => d.status === 'none');
+
+  const planText = (plan: LeavePlan) =>
+    plan.steps.map((s) => `${nameOf(s.personId)}（${s.fromLabel}）接 ${shiftName(s.takesShiftId)}`).join('，') +
+    (plan.swaps.length ? `；跨天换班 ${plan.swaps.map((w) => shortDate(w.date)).join('、')}` : '');
 
   const confirm = () => {
     const title = `${person.name} 长假：${done.length} 个班分给别人${rest.length ? `（${rest.length} 天动了休）` : ''}${none.length ? `，${none.length} 天待人工调整` : ''}`;
@@ -37,12 +43,12 @@ export function LongLeaveDialog({ data, view, person, onClose }: { data: AppData
         </h1>
         <div className="menu-note" style={{ fontSize: 12, lineHeight: 1.8 }}>
           {person.name} 已冻结，排班表里不显示。下面把他本轮剩下的班逐天分给别人：优先给当天调休、补休、补五一这类的人（或空白格），
-          需要时会多人联动顶班；当天没有这样的人时，可以勾选“允许动休”，动了休的天会标出来，请人工确认。
+          需要时会多人联动顶班，分给谁可以在每一天的下拉框里换；当天没有这样的人时，可以勾选“允许动休”，动了休的天会标出来，请人工确认。
         </div>
         <div className="menu-row" style={{ gap: 16 }}>
           <label className="menu-row" style={{ fontSize: 13 }}>
             从
-            <select className="input" value={fromDate} onChange={(e) => setFromDate(e.target.value)} style={{ height: 30 }}>
+            <select className="input" value={fromDate} onChange={(e) => (setFromDate(e.target.value), setPicks({}))} style={{ height: 30 }}>
               {view.dates.map((d) => (
                 <option key={d} value={d}>
                   {shortDate(d)} {weekdayName(d)}
@@ -52,7 +58,7 @@ export function LongLeaveDialog({ data, view, person, onClose }: { data: AppData
             开始休长假
           </label>
           <label className="menu-row" style={{ fontSize: 13 }}>
-            <input type="checkbox" checked={allowRest} onChange={(e) => setAllowRest(e.target.checked)} />
+            <input type="checkbox" checked={allowRest} onChange={(e) => (setAllowRest(e.target.checked), setPicks({}))} />
             没有调休的人能接时，允许动当天“休”的人
           </label>
         </div>
@@ -71,10 +77,27 @@ export function LongLeaveDialog({ data, view, person, onClose }: { data: AppData
                 {d.status === 'none' && <span className="badge red">需人工</span>}
               </span>
               <span style={{ lineHeight: 1.6 }}>
-                {d.plan
-                  ? d.plan.steps.map((s) => `${nameOf(s.personId)}（${s.fromLabel}）接 ${shiftName(s.takesShiftId)}`).join('，') +
-                    (d.plan.swaps.length ? `；跨天换班 ${d.plan.swaps.map((w) => shortDate(w.date)).join('、')}` : '')
-                  : <span style={{ color: 'var(--danger)' }}>{d.reason}</span>}
+                {d.plan ? (
+                  <select
+                    className="input"
+                    style={{ height: 28, width: '100%' }}
+                    aria-label={`${shortDate(d.date)} 分给谁`}
+                    value={Math.max(0, d.options.indexOf(d.plan))}
+                    onChange={(e) => {
+                      // 前面的天换了人，后面的天要重新找，之前选的作废
+                      const kept = Object.fromEntries(Object.entries(picks).filter(([k]) => k < d.date));
+                      setPicks({ ...kept, [d.date]: Number(e.target.value) });
+                    }}
+                  >
+                    {d.options.map((o, i) => (
+                      <option key={i} value={i}>
+                        {planText(o)}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span style={{ color: 'var(--danger)' }}>{d.reason}</span>
+                )}
               </span>
             </div>
           ))}

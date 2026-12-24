@@ -3,9 +3,11 @@ import { newApplication, processApplications } from '../domain/applications';
 import { currentCells, lastAppliedIndex, makeChangeSet, redoCandidateIndex, roundChanges } from '../domain/schedule';
 import { cellKey } from '../domain/types';
 import type { ChangeExtra } from '../domain/schedule';
-import type { AppData, AppSettings, CellChange, ChangeKind, Person, Round, RuleConfig, ShiftId, ShiftType } from '../domain/types';
+import type { AppData, AppSettings, CellChange, ChangeKind, LeaveApplication, LeaveConfig, LeaveRef, Person, Round, RuleConfig, ShiftId, ShiftType } from '../domain/types';
 import { createSeedData } from '../domain/seed';
 import { upgradeData } from '../domain/upgrade';
+import { leaveCell, planFillBlanks } from '../domain/leave';
+import type { LeaveOption } from '../domain/leave';
 import { applyReturnLetters } from '../domain/returnLetters';
 import { saveAppData, saveAppDataSync } from '../persistence/storage';
 
@@ -43,12 +45,14 @@ interface AppState {
   updateSettings(patch: Partial<AppSettings>): void;
   switchRound(roundId: string): void;
   // returnLetters：先把别的级别上的字母班还给药师的空白格，再处理调休申请
-  addRound(round: Round, processApplications?: boolean, returnLetters?: boolean): { approved: number; rejected: number; letters: number };
-  addApplication(personId: string, date: string, note: string): void;
+  // fillBlanks：最后剩下的空白格自动填入每人可以用的假期
+  addRound(round: Round, processApplications?: boolean, returnLetters?: boolean, fillBlanks?: boolean): void;
+  addApplication(personId: string, date: string, note: string, leave?: LeaveRef): void;
   removeApplication(id: string): void;
   clearApplications(): void;
-  setApplicationType(id: string, leaveShiftId: string): void;
-  setLeaveInitial(values: Record<string, number>): void;
+  setApplicationLeave(id: string, option: Pick<LeaveOption, 'ref' | 'text'>): void;
+  setLeaveQuota(values: Record<string, Record<string, number>>): void; // 每人每种假的初始天数
+  setLeaveConfig(config: LeaveConfig): void;
   addPerson(person: Person, addToCurrentRound: boolean): void;
   addPersonToRound(personId: string): void;
   removePersonFromRound(personId: string): void;
@@ -198,26 +202,31 @@ export const useAppStore = create<AppState>((set, get) => {
       updateData((data) => ({ ...data, currentRoundId: roundId }));
       set({ historyFocus: null });
     },
-    addRound(round, processApps = false, returnLetters = false) {
-      let counts = { approved: 0, rejected: 0, letters: 0 };
+    addRound(round, processApps = false, returnLetters = false, fillBlanks = false) {
+      let processed = false;
       updateData((data) => {
         let next: AppData = { ...data, rounds: [...data.rounds, round], currentRoundId: round.id };
         if (returnLetters) {
-          const r = applyReturnLetters(next, round.id);
-          next = r.data;
-          counts.letters = r.count;
+          next = applyReturnLetters(next, round.id).data;
         }
-        if (!processApps) return next;
-        const result = processApplications(next, round.id);
-        counts = { ...counts, approved: result.approved, rejected: result.rejected };
-        return result.data;
+        if (processApps) {
+          const result = processApplications(next, round.id);
+          processed = result.approved + result.rejected > 0;
+          next = result.data;
+        }
+        if (fillBlanks) {
+          const { changes } = planFillBlanks(next, round.id);
+          if (changes.length > 0) {
+            const cs = makeChangeSet(round.id, 'fillLeave', `空白格自动填入假期：${changes.length} 格`, changes, { operator: data.settings?.operator });
+            next = { ...next, changes: [...next.changes, cs] };
+          }
+        }
+        return next;
       });
-      const processed = counts.approved + counts.rejected > 0;
       set({ page: 'schedule', scheduleTab: processed ? 'applications' : 'grid', historyFocus: null });
-      return counts;
     },
-    addApplication(personId, date, note) {
-      updateData((data) => ({ ...data, leaveApplications: [...(data.leaveApplications ?? []), newApplication(personId, date, note)] }));
+    addApplication(personId, date, note, leave) {
+      updateData((data) => ({ ...data, leaveApplications: [...(data.leaveApplications ?? []), newApplication(personId, date, note, leave)] }));
     },
     removeApplication(id) {
       updateData((data) => ({ ...data, leaveApplications: (data.leaveApplications ?? []).filter((a) => a.id !== id) }));
@@ -225,26 +234,37 @@ export const useAppStore = create<AppState>((set, get) => {
     clearApplications() {
       updateData((data) => ({ ...data, leaveApplications: [] }));
     },
-    setApplicationType(id, leaveShiftId) {
-      // 改调休类型：申请记录和排班表里申请人那一格一起改，改动记入修改记录
+    setApplicationLeave(id, option) {
+      // 改扣哪一种假：待处理的只改登记；已安排的连排班表里那一格一起改，改动记入修改记录。原来占用的假自动退回
       updateData((data) => {
         const app = (data.leaveApplications ?? []).find((a) => a.id === id);
         if (!app) return data;
-        const apps = (data.leaveApplications ?? []).map((a) => (a.id === id ? { ...a, leaveShiftId, cellText: undefined } : a));
+        const to = leaveCell(data, option);
+        const patch: Partial<LeaveApplication> = { note: option.text, leave: option.ref ?? undefined };
         const cs = data.changes.find((c) => c.id === app.changeSetId);
-        if (!cs || cs.undone) return { ...data, leaveApplications: apps };
-        const cells = currentCells(data, cs.roundId);
-        const from = cells[cellKey(app.personId, app.date)] ?? null;
-        const typeName = data.shifts.find((s) => s.id === leaveShiftId)?.name ?? '';
+        const approved = app.status === 'approved' && !!cs && !cs.undone;
+        if (approved) Object.assign(patch, { leaveShiftId: to.shiftId, cellText: to.text });
+        const leaveApplications = (data.leaveApplications ?? []).map((a) => (a.id === id ? { ...a, ...patch } : a));
+        if (!approved) return { ...data, leaveApplications };
+        const from = currentCells(data, cs.roundId)[cellKey(app.personId, app.date)] ?? null;
+        const isLeave = !!from && 'shiftId' in from && data.shifts.find((s) => s.id === from.shiftId)?.category === 'leave';
+        if (!isLeave) return data; // 这一格后来已经改成别的班了，不再动它
         const person = data.people.find((p) => p.id === app.personId)?.name ?? '';
-        const change = makeChangeSet(cs.roundId, 'manual', `${person} ${app.date.slice(5).replace('-', '/')} 调休类型改为 ${typeName}`, [
-          { personId: app.personId, date: app.date, from, to: { shiftId: leaveShiftId }, role: 'requester' },
+        const change = makeChangeSet(cs.roundId, 'manual', `${person} ${app.date.slice(5).replace('-', '/')} 假期改为 ${option.text}`, [
+          { personId: app.personId, date: app.date, from, to, role: 'requester' },
         ], { operator: data.settings?.operator });
-        return { ...data, leaveApplications: apps, changes: [...data.changes, change] };
+        return { ...data, leaveApplications, changes: [...data.changes, change] };
       });
     },
-    setLeaveInitial(values) {
-      updateData((data) => ({ ...data, leaveInitial: { ...data.leaveInitial, ...values } }));
+    setLeaveQuota(values) {
+      updateData((data) => {
+        const leaveQuota = { ...data.leaveQuota };
+        for (const [pid, patch] of Object.entries(values)) leaveQuota[pid] = { ...leaveQuota[pid], ...patch };
+        return { ...data, leaveQuota };
+      });
+    },
+    setLeaveConfig(leaveConfig) {
+      updateData((data) => ({ ...data, leaveConfig }));
     },
     addPerson(person, addToCurrentRound) {
       updateData((data) => {
@@ -261,12 +281,14 @@ export const useAppStore = create<AppState>((set, get) => {
     deletePerson(personId) {
       updateData((data) => {
         const { [personId]: _removed, ...leaveInitial } = data.leaveInitial ?? {};
+        const { [personId]: _quota, ...leaveQuota } = data.leaveQuota ?? {};
         return {
           ...data,
           people: data.people.filter((p) => p.id !== personId),
           rounds: data.rounds.map((r) => (r.personIds ? { ...r, personIds: r.personIds.filter((id) => id !== personId) } : r)),
           leaveApplications: (data.leaveApplications ?? []).filter((a) => a.personId !== personId),
           leaveInitial,
+          leaveQuota,
         };
       });
     },

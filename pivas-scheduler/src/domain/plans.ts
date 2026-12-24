@@ -1,3 +1,4 @@
+import { isFixedCell, isRequesterCell } from './cellLock';
 import { canPersonWork } from './rules';
 import type { RuleContext, Violation } from './rulesEngine';
 import { applyChangesToCells, balanceShiftNames, checkChanges, isRestLocked, isWork, limitRuleIds, noLeaveShiftNames } from './rulesEngine';
@@ -99,6 +100,7 @@ function findBalanceSwap(
         isWork(other) &&
         other.category !== 'night' &&
         other.category !== 'fixedGroup' &&
+        !isFixedCell(ctx, partner.id, d) &&
         !balanceNames.has(other.name.replace(/\s+/g, '')) &&
         !canPersonWork(mover, other) &&
         !canPersonWork(partner, shift)
@@ -152,13 +154,13 @@ export function findLeavePlans(opts: SearchOptions): PlanSearchResult {
     return i < 0 ? priority.length : i;
   };
 
-  // 同一天已经确认过的调休方案里的人（申请人和顶班链上的人）在这一天已排定，锁住不再参与新的方案，
-  // 否则同一个人会被重复调度，两个方案互相覆盖
+  // 当天主动申请过调休的人锁住，不再参与别人的调休方案（不会被拉回来上班）；
+  // 被动接班的人不锁，可以继续参与后面的方案
   const lockedBy = new Map<PersonId, string>();
   for (const cs of ctx.data.changes) {
-    if (cs.undone || (cs.kind !== 'leave' && cs.kind !== 'longLeave') || cs.roundId !== ctx.round.id) continue;
+    if (cs.undone || cs.roundId !== ctx.round.id) continue;
     for (const ch of cs.changes) {
-      if (ch.date === date && ch.personId !== requesterId) lockedBy.set(ch.personId, cs.title);
+      if (ch.date === date && ch.personId !== requesterId && ch.role === 'requester' && isRequesterCell(ctx, ch.personId, date)) lockedBy.set(ch.personId, cs.title);
     }
   }
   const others = ctx.people.filter((p) => p.id !== requesterId && !lockedBy.has(p.id));
@@ -180,15 +182,14 @@ export function findLeavePlans(opts: SearchOptions): PlanSearchResult {
   const balanceNames = balanceShiftNames(ctx.data);
   const isBalance = (s: ShiftType) => balanceNames.has(s.name.replace(/\s+/g, ''));
   const limitIds = limitRuleIds(ctx.data);
-  // 链条中间：当天在上班，而且自己的班允许被换走（夜班、固定小组、不能调休的 3-4~3-7 不参与）
+  // 链条中间：当天在上班，而且自己的班允许被换走（夜班、固定小组不参与；3-4~3-7 只有被动接到的才参与）
   const fixedNames = noLeaveShiftNames(ctx.data);
   const workingPeople = others.filter((p) => {
     const s = shiftOf(p.id);
     return (
       isWork(s) &&
-      s!.canTakeLeave &&
       !s!.needReturn &&
-      !fixedNames.has(s!.name.replace(/\s+/g, '')) &&
+      !isFixedCell(ctx, p.id, date, fixedNames) &&
       s!.category !== 'night' &&
       s!.category !== 'fixedGroup'
     );
@@ -218,7 +219,7 @@ export function findLeavePlans(opts: SearchOptions): PlanSearchResult {
   let checks = 0;
   for (const [pid, title] of lockedBy) {
     const name = ctx.data.people.find((p) => p.id === pid)?.name ?? '';
-    exclude(pid, `${name}：当天已在“${title}”里排定，不再参与其他调休方案`);
+    exclude(pid, `${name}：当天已申请调休（${title}），不再参与其他调休方案`);
   }
 
   const firstReason = (vs: Violation[]) => vs[0]?.message ?? '';

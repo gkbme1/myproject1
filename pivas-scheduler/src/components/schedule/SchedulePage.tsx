@@ -27,6 +27,8 @@ export function SchedulePage({ data }: { data: AppData }) {
   const undo = useAppStore((s) => s.undo);
   const redo = useAppStore((s) => s.redo);
   const switchRound = useAppStore((s) => s.switchRound);
+  // 排班表的筛选和工具默认收起，点“排班表 ▾”再展开
+  const [showTools, setShowTools] = useState(false);
   const [showNext, setShowNext] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const rounds = sortedRounds(data);
@@ -70,7 +72,15 @@ export function SchedulePage({ data }: { data: AppData }) {
           {roundPos < rounds.length - 1 && <span className="badge warn">不是最新一轮</span>}
         </div>
         <nav className="header-tabs" aria-label="排班页面">
-          {tabButton('grid', '排班表')}
+          <button
+            className={'tab' + (tab === 'grid' ? ' on' : '')}
+            onClick={() => (tab === 'grid' ? setShowTools(!showTools) : setTab('grid'))}
+            aria-current={tab === 'grid' ? 'page' : undefined}
+            aria-expanded={tab === 'grid' && showTools}
+            title={tab === 'grid' ? '点开筛选、底色、批量删除、规则检查等工具' : undefined}
+          >
+            排班表 {tab === 'grid' && (showTools ? '▴' : '▾')}
+          </button>
           {tabButton('history', '修改历史', view.changes.length)}
           {tabButton('requests', '本轮调休记录')}
           {tabButton('applications', '下一轮调休申请', (data.leaveApplications ?? []).filter((a) => a.status === 'pending').length || undefined)}
@@ -93,7 +103,7 @@ export function SchedulePage({ data }: { data: AppData }) {
 
       {showNext && <NextRoundDialog data={data} onClose={() => setShowNext(false)} />}
       {showExport && <ExportDialog data={data} onClose={() => setShowExport(false)} />}
-      {tab === 'grid' && <ScheduleGrid key={view.round.id} data={data} view={view} />}
+      {tab === 'grid' && <ScheduleGrid key={view.round.id} data={data} view={view} showTools={showTools} />}
       {tab !== 'grid' && (
         <div className="page-body">
           {tab === 'history' && <HistoryView data={data} view={view} />}

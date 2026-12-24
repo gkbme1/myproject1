@@ -1,10 +1,11 @@
 import { addDays, roundDates, shortDate } from './dates';
 import { findLeavePlans, findReturnOptions } from './plans';
-import { leaveBlockedReason } from './rules';
-import { buildRuleContext, checkLeaveRules } from './rulesEngine';
+import { checkLeaveRequest } from './cellLock';
+import { LeaveBook, leaveCell, matchLeaveText, plainLeaveOptions } from './leave';
+import { buildRuleContext } from './rulesEngine';
 import { makeChangeSet, newId } from './schedule';
 import { sortedRounds } from './rounds';
-import type { AppData, CellValue, DateStr, LeaveApplication, PersonId } from './types';
+import type { AppData, DateStr, LeaveApplication, LeaveRef, PersonId } from './types';
 import { cellKey } from './types';
 
 // 下一轮调休申请表：先登记，生成下一轮时按登记时间先后逐条自动安排。
@@ -19,8 +20,8 @@ export function nextRoundDates(data: AppData): DateStr[] {
   return roundDates(addDays(last.startDate, last.days), last.days);
 }
 
-export function newApplication(personId: PersonId, date: DateStr, note: string): LeaveApplication {
-  return { id: newId('a'), personId, date, registeredAt: new Date().toISOString(), note, status: 'pending' };
+export function newApplication(personId: PersonId, date: DateStr, note: string, leave?: LeaveRef): LeaveApplication {
+  return { id: newId('a'), personId, date, registeredAt: new Date().toISOString(), note, status: 'pending', ...(leave ? { leave } : {}) };
 }
 
 export interface ProcessResult {
@@ -33,7 +34,6 @@ export function processApplications(data: AppData, roundId: string): ProcessResu
   const round = data.rounds.find((r) => r.id === roundId);
   if (!round) return { data, approved: 0, rejected: 0 };
   const dates = roundDates(round.startDate, round.days);
-  const leaveDefault = data.shifts.find((s) => s.category === 'leave' && !s.deleted && s.name === '调休') ?? data.shifts.find((s) => s.category === 'leave' && !s.deleted);
   const nameOf = (id: string) => data.people.find((p) => p.id === id)?.name ?? '?';
   const inRound = new Set(round.personIds ?? data.people.map((p) => p.id));
 
@@ -60,31 +60,53 @@ export function processApplications(data: AppData, roundId: string): ProcessResu
       reject(app, '这个人已冻结，暂时不排班');
       continue;
     }
-    // 备注写的是已有的调休类班次（如“补五一”）时直接用那个班次；否则格子里显示备注原文（如“补国庆”），按调休算
+    // 扣哪一种假：登记时选好的；没选的（老数据、只写了备注）按备注对，对不上就按默认顺序
     const note = app.note.trim();
-    const namedShift = note ? data.shifts.find((s) => s.category === 'leave' && !s.deleted && s.name === note) : undefined;
-    const leaveShiftId = app.leaveShiftId ?? namedShift?.id ?? leaveDefault?.id;
-    if (!leaveShiftId) {
-      reject(app, '没有“调休”类班次，请先在班次页添加');
+    const book = new LeaveBook(cur, { applicationId: app.id });
+    if (app.leave && !book.stillValid(app.leave, app.date)) {
+      reject(app, '登记时选的假期已经不够扣了，请重新选择');
       continue;
     }
+    const plain = plainLeaveOptions(cur).some((o) => o.text === note);
+    const option = app.leave || plain ? { ref: app.leave ?? null, text: note } : matchLeaveText(book, note, app.personId, app.date) ?? book.next(app.personId, app.date);
+    if (!option) {
+      reject(app, '没有剩余假期，请登记借休');
+      continue;
+    }
+    const requesterTo = leaveCell(cur, { ref: option.ref, text: note || option.text });
+    const leaveShiftId = requesterTo.shiftId;
 
     const ctx = buildRuleContext(cur, undefined, roundId);
     const dayIndex = ctx.dates.indexOf(app.date);
-    const value = ctx.cells[cellKey(app.personId, app.date)];
-    const target = value && 'shiftId' in value ? ctx.shiftsById.get(value.shiftId) ?? null : null;
-    const blocked = leaveBlockedReason(target);
-    if (blocked) {
-      reject(app, `${shortDate(app.date)} ${target?.name ?? '空白'}：${blocked}`);
+    const value = ctx.cells[cellKey(app.personId, app.date)] ?? null;
+    const approve = (cs: ReturnType<typeof makeChangeSet>, summary: string) => {
+      cs.applicationId = app.id;
+      cur = { ...cur, changes: [...cur.changes, cs] };
+      results.set(app.id, {
+        status: 'approved',
+        summary,
+        changeSetId: cs.id,
+        leaveShiftId,
+        note: note || option.text,
+        ...(option.ref ? { leave: option.ref } : {}),
+        ...(requesterTo.text ? { cellText: requesterTo.text } : {}),
+        processedAt: new Date().toISOString(),
+      });
+      approved++;
+    };
+    // 当天本来就是空白格：不用找人顶班，直接休
+    if (value === null) {
+      const title = `${person.name} ${shortDate(app.date)} ${note || option.text}（申请表自动安排，当天空白格）`;
+      approve(makeChangeSet(roundId, 'leave', title, [{ personId: app.personId, date: app.date, from: null, to: requesterTo, role: 'requester' }], { note: app.note, operator: AUTO_OPERATOR }), '当天是空白格，直接安排，不用顶班');
       continue;
     }
-    const leaveRules = checkLeaveRules(cur, target, app.date);
+    const target = 'shiftId' in value ? ctx.shiftsById.get(value.shiftId) ?? null : null;
+    const leaveRules = checkLeaveRequest(ctx, app.personId, app.date);
     if (leaveRules.hard.length > 0) {
       reject(app, `${shortDate(app.date)} ${target?.name ?? ''}：${leaveRules.hard.join('；')}`);
       continue;
     }
 
-    const requesterTo: CellValue = note && !namedShift && !app.leaveShiftId ? { shiftId: leaveShiftId, text: note } : { shiftId: leaveShiftId };
     const result = findLeavePlans({ ctx, requesterId: app.personId, dayIndex, leaveShiftId, requesterTo });
     if (result.plans.length === 0) {
       const why = result.excluded.slice(0, 2).map((e) => e.reason).join('；');
@@ -131,11 +153,7 @@ export function processApplications(data: AppData, roundId: string): ProcessResu
         ...(returnOption ? { returnDate: returnOption.date } : {}),
       },
     });
-    cs.applicationId = app.id;
-    cur = { ...cur, changes: [...cur.changes, cs] };
-    const cellText = requesterTo && 'shiftId' in requesterTo ? requesterTo.text : undefined;
-    results.set(app.id, { status: 'approved', summary, changeSetId: cs.id, leaveShiftId, ...(cellText ? { cellText } : {}), processedAt: new Date().toISOString() });
-    approved++;
+    approve(cs, summary);
   }
 
   const leaveApplications = (cur.leaveApplications ?? []).map((a) => (results.has(a.id) ? { ...a, ...results.get(a.id) } : a));

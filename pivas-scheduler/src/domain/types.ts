@@ -59,7 +59,40 @@ export interface Person {
 
 // 一个格子的内容：某个班次，或者自定义文字，或者空白（删除班次后留下的可接班空位）。
 // text：导入时表格里的原文和班次名不一样时保留原文（如"调休张"按调休算，界面仍显示"调休张"）
-export type CellValue = { shiftId: ShiftId; text?: string } | { custom: string } | null;
+// leave：休假的格子扣的是谁的哪一种假；没有时表示没扣（休、补休、导入的原始排班）
+export type CellValue = { shiftId: ShiftId; text?: string; leave?: LeaveRef } | { custom: string } | null;
+
+// ---------- 假期 ----------
+export interface LeaveRef {
+  ownerId: PersonId; // 扣谁的假
+  typeId: string; // 年度:假期，如 2026:national1、2026:annual、2026:debt
+  mode: 'own' | 'colleague' | 'system'; // 自己的 / 借同事的 / 向系统（医院）借
+}
+
+// 一种法定假，名称和写进排班表的文字都可以改
+export interface LeaveType {
+  id: string;
+  name: string; // 国庆1
+  date: DateStr; // 放假那天，决定扣减顺序；过了这天才能用
+  days: number; // 每人默认几天
+  text: string; // 自己休时格子里写的：补国庆1
+  borrowText: string; // 借给同事时格子里写的，后面接名字最后一个字：补国 → 补国斓
+}
+
+export interface LeaveYear {
+  id: string; // 2026
+  startDate: DateStr; // 年休假从这天起可以用
+  resetDate: DateStr; // 这天重置，没休的折算工资，不能再用
+  annualDays: number; // 每人默认年休假天数
+  types: LeaveType[];
+}
+
+export interface LeaveConfig {
+  annualText: string; // 休年休假时格子里写的
+  annualBorrowText: string; // 借同事年休假时写的，后面接名字最后一个字
+  systemPrefix: string; // 向系统借休时写的前缀
+  years: LeaveYear[];
+}
 
 export interface Round {
   id: string;
@@ -86,6 +119,7 @@ export type ChangeKind =
   | 'delete' // 删除班次
   | 'custom' // 填写自定义内容
   | 'longLeave' // 长假：冻结人员的班分配给别人
+  | 'fillLeave' // 空白格自动填入假期、补记扣假
   | 'import'; // 导入
 
 // 联动里每个人的角色，用来决定显示颜色：申请人蓝字，被联动改班的人红字
@@ -175,7 +209,9 @@ export interface AppData {
   rules?: RuleConfig[]; // 没有时用默认规则
   settings?: AppSettings;
   leaveApplications?: LeaveApplication[]; // 下一轮调休申请表（登记后在生成下一轮时自动处理）
-  leaveInitial?: Record<PersonId, number>; // 每人的初始假期天数（手工维护）
+  leaveInitial?: Record<PersonId, number>; // 0.2.0 及以前的初始假期（不分法定假和年休假），只留作参考
+  leaveConfig?: LeaveConfig; // 假期名称、日期、年度重置；没有时用默认的 13 天法定假 + 5 天年休假
+  leaveQuota?: Record<PersonId, Record<string, number>>; // 每人每种假的初始天数，没填的按年度设置
 }
 
 // 下一轮调休申请：按登记时间先后处理
@@ -190,8 +226,9 @@ export interface LeaveApplication {
   reason?: string; // 被拒绝的原因
   summary?: string; // 通过时的顶班安排说明
   changeSetId?: string; // 通过时自动生成的修改记录
-  leaveShiftId?: string; // 调休类型，默认“调休”，排班人员可改
-  cellText?: string; // 通过时格子里显示的文字（备注原文，如“补国庆”）；改调休类型后清掉
+  leave?: LeaveRef; // 扣哪一种假；待处理时先占用，被拒绝后退回
+  leaveShiftId?: string; // 通过时写进格子的班次
+  cellText?: string; // 通过时格子里显示的文字（备注原文，如“补国庆”）
 }
 
 // 级别的显示名：级别在前、名称在括号里，如“级别1（技术员）”
@@ -205,6 +242,6 @@ export function cellKey(personId: PersonId, date: DateStr): string {
 
 export function sameCell(a: CellValue, b: CellValue): boolean {
   if (a === null || b === null) return a === b;
-  if ('shiftId' in a) return 'shiftId' in b && a.shiftId === b.shiftId && (a.text ?? '') === (b.text ?? '');
+  if ('shiftId' in a) return 'shiftId' in b && a.shiftId === b.shiftId && (a.text ?? '') === (b.text ?? '') && a.leave?.typeId === b.leave?.typeId && a.leave?.ownerId === b.leave?.ownerId;
   return 'custom' in b && a.custom === b.custom;
 }

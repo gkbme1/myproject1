@@ -63,12 +63,24 @@ function upgradeTo3(data: AppData): AppData {
   return { ...data, rules };
 }
 
+// 第 4 版（2026-12-22 客户反馈）：夜1、夜2、帮夜 也算禁调班次（不能调休、不能换班）
+function upgradeTo4(data: AppData): AppData {
+  if (!data.rules) return data;
+  return {
+    ...data,
+    rules: data.rules.map((r) =>
+      r.type === 'noLeaveShift' && r.id === 'noLeave34567' ? { ...r, shifts: [...r.shifts, ...['夜1', '夜2', '帮夜'].filter((n) => !r.shifts.map(norm).includes(n))] } : r,
+    ),
+  };
+}
+
 export function upgradeData(data: AppData): AppData {
   const from = data.revision ?? 1;
   if (from >= DATA_REVISION) return data;
   let next = data;
   if (from < 2) next = upgradeTo2(next);
   if (from < 3) next = upgradeTo3(next);
+  if (from < 4) next = upgradeTo4(next);
   return {
     ...next,
     revision: DATA_REVISION,

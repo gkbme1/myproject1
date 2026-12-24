@@ -1,3 +1,4 @@
+import { isFixedCell } from './cellLock';
 import { canPersonWork } from './rules';
 import type { RuleContext } from './rulesEngine';
 import { checkChanges, getRules, headcountLimits, isWork, limitOn } from './rulesEngine';
@@ -60,6 +61,11 @@ export function sameDayChange(ctx: RuleContext, person: Person, date: DateStr, t
   let best: SameDaySwap | null = null;
   let firstProblem = '';
   for (const h of ordered) {
+    // 禁调班次排好后不能被别人换走
+    if (isFixedCell(ctx, h.id, date)) {
+      firstProblem ||= `${h.name} 的 ${target.name} 是禁调班次，要换先删除他的班次`;
+      continue;
+    }
     if (mode === 'swap' && current) {
       const why = canPersonWork(h, current);
       if (why) {

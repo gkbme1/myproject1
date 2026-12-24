@@ -2,7 +2,9 @@ import { useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { shortDate, weekdayName } from '../../domain/dates';
 import type { PlanSearchResult, ReturnOption } from '../../domain/plans';
-import type { Person, ShiftType } from '../../domain/types';
+import type { LeaveOption } from '../../domain/leave';
+import type { AppData, Person, ShiftType } from '../../domain/types';
+import { LeaveChooser } from '../LeaveChooser';
 import type { ScheduleView } from './useScheduleView';
 
 interface Props {
@@ -10,8 +12,8 @@ interface Props {
   requester: Person;
   dayIndex: number;
   target: ShiftType;
-  leaveShifts: ShiftType[];
-  leaveShift: ShiftType;
+  data: AppData;
+  option: LeaveOption;
   result: PlanSearchResult;
   picked: number;
   note: string;
@@ -20,7 +22,7 @@ interface Props {
   returnChoice: number | 'pending';
   onPickReturn(choice: number | 'pending'): void;
   onPick(index: number): void;
-  onChangeLeave(shift: ShiftType): void;
+  onChangeLeave(option: LeaveOption): void;
   onChangeNote(note: string): void;
   onConfirm(): void;
   onClose(): void;
@@ -28,7 +30,7 @@ interface Props {
 
 // 调休方案浮窗：不遮暗背景，可以拖动，选中方案时表格里会用虚线框预览变动
 export function PlanPanel(props: Props) {
-  const { view, requester, dayIndex, target, leaveShifts, leaveShift, result, picked, note } = props;
+  const { view, requester, dayIndex, target, option, result, picked, note } = props;
   // 浮窗默认放在远离被调休那一列的一侧，避免一打开就挡住要看的格子
   const [pos, setPos] = useState(() => {
     const onRightHalf = dayIndex >= view.dates.length / 2;
@@ -63,7 +65,7 @@ export function PlanPanel(props: Props) {
       <div className="plan-panel-head" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}>
         <div style={{ display: 'flex', flexDirection: 'column' }}>
           <strong style={{ fontSize: 14 }}>
-            {leaveShift.name}方案 · {requester.name} {shortDate(date)} {weekdayName(date)} · {target.name}
+            {option.text}方案 · {requester.name} {shortDate(date)} {weekdayName(date)} · {target.name}
           </strong>
           <span className="muted" style={{ fontSize: 11 }}>
             按住标题栏可拖动，不挡住要看的格子
@@ -76,13 +78,8 @@ export function PlanPanel(props: Props) {
       </div>
 
       <div className="plan-panel-body">
+        <LeaveChooser data={props.data} personId={requester.id} date={date} selected={option} onPick={props.onChangeLeave} />
         <div className="menu-row">
-          <span className="muted">类型</span>
-          {leaveShifts.map((s) => (
-            <button key={s.id} className={'chip' + (s.id === leaveShift.id ? ' on' : '')} onClick={() => props.onChangeLeave(s)}>
-              {s.name}
-            </button>
-          ))}
           <input
             className="input"
             style={{ flex: 1, minWidth: 100, height: 28, fontSize: 12 }}

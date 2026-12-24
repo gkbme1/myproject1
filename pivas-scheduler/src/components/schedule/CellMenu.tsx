@@ -1,7 +1,11 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { shortDate, weekdayName } from '../../domain/dates';
-import { canPersonWork, leaveBlockedReason } from '../../domain/rules';
-import { checkChanges, checkLeaveRules, isWork, violationText } from '../../domain/rulesEngine';
+import { checkLeaveRequest, isFixedCell, isRequesterCell } from '../../domain/cellLock';
+import { describeLeaveRef, leaveOf } from '../../domain/leave';
+import type { LeaveOption } from '../../domain/leave';
+import { LeaveChooser } from '../LeaveChooser';
+import { canPersonWork } from '../../domain/rules';
+import { checkChanges, isWork, violationText } from '../../domain/rulesEngine';
 import { cellHistory, describeCell } from '../../domain/schedule';
 import type { AppData, Person, ShiftType } from '../../domain/types';
 import { dailyMax, holdersOn, sameDayChange } from '../../domain/sameDaySwap';
@@ -26,7 +30,8 @@ interface Props {
   person: Person;
   dayIndex: number;
   placement: MenuPlacement;
-  onStartLeave(leaveShift: ShiftType): void;
+  onStartLeave(option: LeaveOption): void; // 当天有班：找人顶班
+  onSetLeave(option: LeaveOption): void; // 空白格、已经在休的格子：直接填
   // violations：选了违反拦截规则的班次（用户打开了“仍要排”）时，违反了哪些规则
   // swap：这个班当天已排满，和当天上这个班的人互换
   onPickShift(shift: ShiftType, warnings: string[], violations: string[], swap?: SameDaySwap): void;
@@ -35,7 +40,7 @@ interface Props {
   onOpenHistory(): void;
 }
 
-export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave, onPickShift, onSetCustom, onDelete, onOpenHistory }: Props) {
+export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave, onSetLeave, onPickShift, onSetCustom, onDelete, onOpenHistory }: Props) {
   const [customText, setCustomText] = useState('');
   const [editingCustom, setEditingCustom] = useState(false);
   const [force, setForce] = useState(false); // 仍要排：允许选违反拦截规则的班次
@@ -50,7 +55,7 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
     let left = placement.left;
     if (left + MENU_WIDTH > window.innerWidth - MARGIN) left = Math.max(MARGIN, placement.right - MENU_WIDTH);
     setPos({ top, left, visible: true });
-  }, [placement, editingCustom]);
+  }, [placement, editingCustom, force]);
 
   const date = view.dates[dayIndex];
   const value = view.cells[cellKey(person.id, date)] ?? null;
@@ -59,10 +64,17 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
   const history = cellHistory(data, view.round.id, person.id, date);
   const changedTimes = history.length - 1;
 
-  const leaveShifts = data.shifts.filter((s) => s.category === 'leave' && !s.deleted).sort((a, b) => a.order - b.order);
-  const leaveRules = checkLeaveRules(data, current, date);
-  // 先看班次本身能不能调休，再看规则页里的“周末不能调休”“3-4~3-7 不能调休”等
-  const leaveWhy = leaveBlockedReason(current) || leaveRules.hard.join('；');
+  const working = isWork(current);
+  const onLeave = current?.category === 'leave';
+  // 主动申请过调休的：不能再申请、不能再选休，只能更正扣哪天的假
+  const requested = isRequesterCell(view.ruleCtx, person.id, date);
+  // 禁调班次（3-4~3-7、夜班等）：除了删除班次，什么都不能选
+  const fixed = isFixedCell(view.ruleCtx, person.id, date);
+  // 空白格、自定义内容、已经在休的格子不用找人顶班，休假直接填；当天有班的要按规则判断能不能调休
+  const direct = !working && current?.category !== 'off';
+  const leaveRules = direct ? { hard: [], soft: [] } : checkLeaveRequest(view.ruleCtx, person.id, date);
+  const leaveWhy = leaveRules.hard.join('；');
+  const leaveRef = leaveOf(value);
 
   // 当前是每天只有 1 个的班（如 3-7），直接换成别的班后当天这个班就没人上了，提醒一下
   const leftEmpty =
@@ -76,12 +88,12 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
     .sort((a, b) => a.order - b.order)
     .map((s) => {
       if (s.id === current?.id) return { shift: s, why: '', warns: [] as string[], forcible: false, hard: [] as string[] };
+      if (fixed) return { shift: s, why: `${current!.name} 是禁调班次，要改先删除班次`, warns: [] as string[], forcible: false, hard: [] as string[] };
       const special = canPersonWork(person, s);
       if (special) return { shift: s, why: special, warns: [] as string[], forcible: false, hard: [] as string[] };
-      // 不能调休的班（3-4~3-7）、不能调休的日子（周末），也不能直接改成休
-      if (s.category === 'off' && isWork(current) && leaveRules.hard.length > 0) {
-        return { shift: s, why: leaveRules.hard[0], warns: [] as string[], forcible: true, hard: leaveRules.hard };
-      }
+      // 休和申请休息同一级别：不能申请休息的，也不能选休
+      const offWhy = s.category === 'off' ? (requested ? '当天已经申请过调休，不能再选休' : leaveWhy) : '';
+      if (offWhy) return { shift: s, why: offWhy, warns: [] as string[], forcible: false, hard: [] as string[] };
       // 当天这个班已排满：和上这个班的人互换（空白格就是把班接过来）；换不了就不能选
       const same = sameDayChange(view.ruleCtx, person, date, s);
       if (same.kind === 'swap') return { shift: s, why: '', warns: same.swap.warnings, forcible: false, hard: [] as string[], swap: same.swap };
@@ -135,15 +147,25 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
         </div>
       )}
 
-      <div className="menu-section">申请休息</div>
-      <div className="menu-row">
-        {leaveShifts.map((s, i) => (
-          <button key={s.id} className={'menu-action' + (i === 0 ? ' primary' : '')} disabled={!!leaveWhy} onClick={() => onStartLeave(s)}>
-            {s.name}…
-          </button>
-        ))}
+      {fixed && (
+        <div className="menu-note" style={{ color: 'var(--warn)', background: '#fff7ed' }}>
+          {current!.name} 排好后不能调休、不能换班。确实要改，先点最下面的“删除班次”解锁。
+        </div>
+      )}
+      <div className="menu-section">
+        {requested ? '已申请过调休，不能再次申请；扣错了假可以在这里更正' : onLeave ? '更改假期（直接生效）' : direct ? '休假（空白格直接填，不用找人顶班）' : '申请休息（会找人顶班）'}
       </div>
-      {leaveWhy && <div className="menu-note">{leaveWhy}</div>}
+      <LeaveChooser
+        data={data}
+        personId={person.id}
+        date={date}
+        exclude={{ cell: cellKey(person.id, date) }}
+        selected={onLeave ? { ref: leaveRef, text: describeCell(value, view.shiftsById), label: '' } : null}
+        disabled={fixed || !!leaveWhy}
+        onPick={(o) => (direct ? onSetLeave(o) : onStartLeave(o))}
+      />
+      {onLeave && <div className="menu-note">{leaveRef ? describeLeaveRef(data, leaveRef) : '这一格还没有对应到哪天的假，没有扣减'}；改成上班或删除后假期自动退回</div>}
+      {leaveWhy && !fixed && <div className="menu-note">{leaveWhy}</div>}
       {!leaveWhy && leaveRules.soft.length > 0 && <div className="menu-note" style={{ color: 'var(--warn)' }}>提示：{leaveRules.soft.join('；')}</div>}
 
       <div className="menu-section">换成其他班次（只列出这个级别能上的）</div>
@@ -212,7 +234,7 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
             </button>
           </form>
         ) : (
-          <button className="menu-link" onClick={() => setEditingCustom(true)}>
+          <button className="menu-link" disabled={fixed} onClick={() => setEditingCustom(true)}>
             ✎　填写自定义内容（如 外出培训）
           </button>
         )}

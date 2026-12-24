@@ -3,7 +3,9 @@ import type { AppData } from '../../domain/types';
 import { buildScheduleWorkbook, exportFileName, saveWorkbook } from '../../export/exportXlsx';
 
 export function ExportDialog({ data, onClose }: { data: AppData; onClose(): void }) {
-  const [markChanges, setMarkChanges] = useState(true);
+  const [markChanges, setMarkChanges] = useState(false);
+  const [shiftColors, setShiftColors] = useState(true);
+  const [leaveColumns, setLeaveColumns] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState('');
 
@@ -11,7 +13,7 @@ export function ExportDialog({ data, onClose }: { data: AppData; onClose(): void
     setBusy(true);
     setResult('');
     try {
-      const buffer = await buildScheduleWorkbook(data, { markChanges });
+      const buffer = await buildScheduleWorkbook(data, { markChanges, shiftColors, leaveColumns });
       const saved = await saveWorkbook(buffer, exportFileName(data));
       setResult(saved ? `已保存到：${saved}` : '已取消');
     } catch (e) {
@@ -28,8 +30,16 @@ export function ExportDialog({ data, onClose }: { data: AppData; onClose(): void
           导出 Excel
         </h1>
         <div className="muted" style={{ fontSize: 13, lineHeight: 1.8 }}>
-          导出当前这一轮的排班，格式和导入用的模板一样（姓名颜色区分级别），导出的文件也可以再导入。另附一张“修改记录”表。
+          导出当前这一轮的排班，格式和科室用的模板一样（行高 15.75、列宽 5.5、姓名颜色区分级别），导出的文件也可以再导入。另附一张“修改记录”表。
         </div>
+        <label className="menu-row" style={{ fontSize: 13 }}>
+          <input type="checkbox" checked={shiftColors} onChange={(e) => setShiftColors(e.target.checked)} />
+          按模板给 3-4、3-5、3-6、3-7、3-8 上底色
+        </label>
+        <label className="menu-row" style={{ fontSize: 13 }}>
+          <input type="checkbox" checked={leaveColumns} onChange={(e) => setLeaveColumns(e.target.checked)} />
+          右侧附“姓名 + 剩余法定假 / 年假”（打印考勤用）
+        </label>
         <label className="menu-row" style={{ fontSize: 13 }}>
           <input type="checkbox" checked={markChanges} onChange={(e) => setMarkChanges(e.target.checked)} />
           给本轮改过的格子上底色（橙=手工改过，蓝=调休，红=被联动改班）

@@ -51,17 +51,20 @@ describe('规则整合（第 3 版升级）', () => {
 });
 
 describe('同日换班', () => {
-  it('3-7 选 3-5：当天 3-5 已有人，和他互换，3-7 不会没人上', () => {
+  it('3-1 选 4-1：当天 4-1 已有人，和他互换；禁调班次 3-5 不能被换走', () => {
     const data = createSeedData();
-    const date = setCell(data, '张敏', 8, '3-7');
-    setCell(data, '杨帆', 8, '3-5');
+    const date = setCell(data, '张敏', 8, '3-1');
+    setCell(data, '杨帆', 8, '4-1');
+    setCell(data, '陈静', 8, '3-5');
     const ctx = buildRuleContext(data);
-    const r = sameDayChange(ctx, person(data, '张敏'), date, shift(data, '3-5'));
+    const fixed = sameDayChange(ctx, person(data, '张敏'), date, shift(data, '3-5'));
+    expect(fixed.kind === 'blocked' && fixed.reason).toContain('禁调班次');
+    const r = sameDayChange(ctx, person(data, '张敏'), date, shift(data, '4-1'));
     expect(r.kind).toBe('swap');
     if (r.kind !== 'swap') return;
     expect(r.swap.mode).toBe('swap');
     expect(r.swap.partner.name).toBe('杨帆');
-    expect(r.swap.changes[1].to).toEqual({ shiftId: sid(data, '3-7') });
+    expect(r.swap.changes[1].to).toEqual({ shiftId: sid(data, '3-1') });
   });
 
   it('空白格选 B：把级别2 上的 B 接过来，对方变空白格', () => {

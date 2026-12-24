@@ -57,12 +57,12 @@ describe('规则引擎', () => {
     expect(r.hard.map((v) => v.ruleId)).toContain('restAfterNight');
   });
 
-  it('3-4~3-7 每人每轮最多 2 个', () => {
-    // 杨帆本轮已有 3-7、3-3… 先给一个 3-4 再给一个 3-5 就超了
-    const once = checkChanges(ctx, [change('杨帆', 2, '3-4')]);
-    expect(once.hard).toHaveLength(0);
-    const twice = checkChanges(ctx, [change('杨帆', 2, '3-4'), change('杨帆', 8, '3-5')]);
-    expect(twice.hard.map((v) => v.ruleId)).toContain('limit34567');
+  it('3-4、3-5、3-7 每人每轮合计最多 1 个，3-6 最多 1 个，四种合计最多 2 个', () => {
+    // 杨帆本轮已有 1 个 3-7：再加 3-6 可以，再加 3-4 不行
+    const ids = (...list: Parameters<typeof change>[]) => checkChanges(ctx, list.map((x) => change(...x))).hard.map((v) => v.ruleId);
+    expect(ids(['杨帆', 2, '3-6'])).toEqual([]);
+    expect(ids(['杨帆', 2, '3-4'])).toEqual(['limit3457']);
+    expect(ids(['杨帆', 2, '3-6'], ['杨帆', 8, '3-6'])).toEqual(expect.arrayContaining(['limit3-6', 'limit34567']));
   });
 
   it('连续上班超过 4 天要拦截，夜班不计入', () => {
@@ -109,21 +109,22 @@ describe('调休方案', () => {
     expect([...steps].sort((a, b) => a - b)).toEqual(steps);
   });
 
-  it('同一天已确认的调休方案里的人被锁住，不会出现在后面的方案里', () => {
+  it('主动申请调休的人被锁住，不会出现在当天后面的方案里；被动接班的人可以', () => {
     const data = createSeedData();
     const leave = shiftByName(data, '调休').id;
     const zhang = person(data, '张敏');
     const first = findLeavePlans({ ctx: buildRuleContext(data), requesterId: zhang.id, dayIndex: 11, leaveShiftId: leave });
     const plan = first.plans[0];
     data.changes.push({ ...makeChangeSet(data.currentRoundId, 'leave', '张敏 10/30 调休', plan.changes) });
-    const involved = new Set(plan.changes.map((c) => c.personId));
+    const cover = plan.steps[0].personId;
 
     const yang = person(data, '杨帆'); // 同一天另一个人申请调休
     const second = findLeavePlans({ ctx: buildRuleContext(data), requesterId: yang.id, dayIndex: 11, leaveShiftId: leave });
     for (const p of second.plans) {
-      for (const c of p.changes.slice(1)) expect(involved.has(c.personId)).toBe(false);
+      for (const c of p.changes) expect(c.personId).not.toBe(zhang.id);
     }
-    expect(second.excluded.some((e) => e.reason.includes('已在'))).toBe(true);
+    expect(second.excluded.some((e) => e.personId === zhang.id && e.reason.includes('已申请调休'))).toBe(true);
+    expect(second.excluded.some((e) => e.personId === cover && e.reason.includes('已申请调休'))).toBe(false);
   });
 
   it('锁行的人照常参与联动', () => {

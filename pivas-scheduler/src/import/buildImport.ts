@@ -55,6 +55,7 @@ export function classifyText(text: string, shiftNames: Set<string>): Classified 
   const alias = norm.replace(/^3\(8\)$/, '3-8');
   if (alias !== norm && shiftNames.has(alias)) return { kind: 'shift', shiftName: alias, keepText: false };
   if (norm.startsWith('调休')) return { kind: 'shift', shiftName: '调休', keepText: true };
+  if (/^借(休|元旦|春节|清明|五一|端午|中秋|国庆)/.test(norm)) return { kind: 'shift', shiftName: '调休', keepText: true };
   if (norm.startsWith('补休')) return { kind: 'shift', shiftName: '补休', keepText: true };
   if (norm.startsWith('补') && HOLIDAY_LEAVE[norm.charAt(1)]) {
     return { kind: 'shift', shiftName: HOLIDAY_LEAVE[norm.charAt(1)], keepText: true };

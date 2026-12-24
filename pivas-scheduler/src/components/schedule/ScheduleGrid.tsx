@@ -2,13 +2,18 @@ import { useEffect, useMemo, useState } from 'react';
 import type { CSSProperties, MouseEvent } from 'react';
 import { isWeekend, shortDate, weekdayName } from '../../domain/dates';
 import { findLeavePlans, findReturnOptions } from '../../domain/plans';
-import { checkLeaveRules, violationText } from '../../domain/rulesEngine';
+import { checkLeaveRequest } from '../../domain/cellLock';
+import { dayStats } from '../../domain/dayStats';
+import { computeBalances, leaveCell, planFillBlanks, planLinkLeaves } from '../../domain/leave';
+import type { LeaveOption } from '../../domain/leave';
+import { violationText } from '../../domain/rulesEngine';
 import { describeCell, lastAppliedIndex } from '../../domain/schedule';
-import type { AppData, CellValue, LevelId, Person, ShiftType } from '../../domain/types';
+import type { AppData, CellValue, LevelId, Person } from '../../domain/types';
 import { cellKey, levelLabel } from '../../domain/types';
 import { useAppStore } from '../../store/appStore';
 import { CellMenu } from './CellMenu';
 import type { MenuPlacement } from './CellMenu';
+import { DayStatsMenu } from './DayStatsMenu';
 import { PlanPanel } from './PlanPanel';
 import { LongLeaveDialog } from './LongLeaveDialog';
 import { BatchDeleteDialog } from './BatchDeleteDialog';
@@ -26,13 +31,13 @@ interface OpenCell {
 interface LeaveSession {
   personId: string;
   dayIndex: number;
-  leaveShiftId: string;
+  option: LeaveOption; // 扣哪一种假
   picked: number;
   note: string;
   returnChoice: number | 'pending'; // 需还班时：选第几个还班日期，或者先记为待还班
 }
 
-export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView }) {
+export function ScheduleGrid({ data, view, showTools }: { data: AppData; view: ScheduleView; showTools: boolean }) {
   const commitChange = useAppStore((s) => s.commitChange);
   const undo = useAppStore((s) => s.undo);
   const openCellHistory = useAppStore((s) => s.openCellHistory);
@@ -46,6 +51,7 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
   const [showViolations, setShowViolations] = useState(false);
   const [focusKey, setFocusKey] = useState('');
   const [showFrozen, setShowFrozen] = useState(false);
+  const [openDay, setOpenDay] = useState<{ date: string; placement: MenuPlacement } | null>(null);
   const [longLeaveFor, setLongLeaveFor] = useState<string | null>(null);
   const [showBatchDelete, setShowBatchDelete] = useState(false);
   // 默认只给最近一次操作动到的格子上底色；以前的改动恢复成普通颜色，免得一屏都是颜色分不清
@@ -72,14 +78,16 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
     return () => clearTimeout(timer);
   }, [toast]);
 
-  const leaveShifts = useMemo(() => data.shifts.filter((s) => s.category === 'leave' && !s.deleted).sort((a, b) => a.order - b.order), [data.shifts]);
+  const stats = useMemo(() => new Map(view.dates.map((d) => [d, dayStats(view.ruleCtx, d)])), [view]);
+  // 剩余假期按本轮最后一天算
+  const balances = useMemo(() => computeBalances(data, view.dates[view.dates.length - 1]), [data, view.dates]);
 
   const planResult = useMemo(() => {
     if (!leave) return null;
-    return findLeavePlans({ ctx: view.ruleCtx, requesterId: leave.personId, dayIndex: leave.dayIndex, leaveShiftId: leave.leaveShiftId });
+    return findLeavePlans({ ctx: view.ruleCtx, requesterId: leave.personId, dayIndex: leave.dayIndex, leaveShiftId: '', requesterTo: leaveCell(data, leave.option) });
     // 换方案、改备注不需要重新查找
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, leave?.personId, leave?.dayIndex, leave?.leaveShiftId]);
+  }, [view, leave?.personId, leave?.dayIndex, leave?.option]);
 
   const pickedPlan = planResult?.plans[leave?.picked ?? 0] ?? null;
   const leaveTargetShift = leave ? view.shiftOfCell(view.cells[cellKey(leave.personId, view.dates[leave.dayIndex])]) : null;
@@ -120,28 +128,27 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
     setOpenCell({ personId, dayIndex, placement: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right }, openedAt: Date.now() });
   };
 
-  const startLeave = (person: Person, dayIndex: number, leaveShift: ShiftType) => {
+  const startLeave = (person: Person, dayIndex: number, option: LeaveOption) => {
     setOpenCell(null);
-    setLeave({ personId: person.id, dayIndex, leaveShiftId: leaveShift.id, picked: 0, note: '', returnChoice: 0 });
+    setLeave({ personId: person.id, dayIndex, option, picked: 0, note: '', returnChoice: 0 });
   };
 
   const confirmLeave = () => {
     if (!leave || !pickedPlan || !leaveTargetShift) return;
     const person = view.peopleById.get(leave.personId)!;
-    const leaveName = view.shiftsById.get(leave.leaveShiftId)?.name ?? '调休';
     const needReturn = leaveTargetShift.needReturn;
     const coverId = pickedPlan.steps[0].personId;
-    let title = `${label(person, leave.dayIndex)} ${leaveName}（方案 ${leave.picked + 1}，${pickedPlan.steps.length} 步）`;
+    let title = `${label(person, leave.dayIndex)} ${leave.option.text}（方案 ${leave.picked + 1}，${pickedPlan.steps.length} 步）`;
     if (needReturn) title += pickedReturn ? `，${shortDate(pickedReturn.date)} 还班` : '，待还班';
     if (pickedPlan.swaps.length > 0) title += `，跨天换班 ${pickedPlan.swaps.map((w) => shortDate(w.date)).join('、')}`;
-    const leaveRuleWarns = checkLeaveRules(data, leaveTargetShift, view.dates[leave.dayIndex]).soft;
+    const leaveRuleWarns = checkLeaveRequest(view.ruleCtx, leave.personId, view.dates[leave.dayIndex]).soft;
     commitChange('leave', title, [...pickedPlan.changes, ...(pickedReturn?.changes ?? [])], {
       note: leave.note,
       warnings: [...leaveRuleWarns, ...pickedPlan.warnings, ...(pickedReturn?.warnings ?? [])],
       leave: {
         personId: leave.personId,
         date: view.dates[leave.dayIndex],
-        leaveShiftId: leave.leaveShiftId,
+        leaveShiftId: leaveCell(data, leave.option).shiftId,
         fromShiftId: leaveTargetShift.id,
         coverPersonId: coverId,
         returnStatus: !needReturn ? 'none' : pickedReturn ? 'done' : 'pending',
@@ -150,6 +157,19 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
     });
     setLeave(null);
     setToast(`已执行：${title}，记为 1 条修改`);
+  };
+
+  // 空白格填假期、给没对应的调休补记扣假：都记成一条修改，可以撤销
+  const runBatch = (what: '空白格自动填入假期' | '调休格子补记扣假', result: ReturnType<typeof planFillBlanks>) => {
+    const left = result.left.map((x) => `${view.peopleById.get(x.personId)?.name} ${shortDate(x.date)}`);
+    const leftText = left.length > 0 ? `${left.length} 格没有可以扣的假，要人工借休或排班：${left.slice(0, 8).join('、')}${left.length > 8 ? '…' : ''}` : '';
+    if (result.changes.length === 0) {
+      setToast(leftText || '没有需要处理的格子');
+      return;
+    }
+    if (!window.confirm(`${what}：${result.changes.length} 格，从每人剩余假期里扣（先法定假、后年休假）。\n${leftText}\n\n确定吗？（可以撤销）`)) return;
+    commitChange('fillLeave', `${what}：${result.changes.length} 格`, result.changes);
+    setToast(`已执行：${what} ${result.changes.length} 格。${leftText}`);
   };
 
   // 冻结（长假）的人默认不显示在排班表里
@@ -181,7 +201,10 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
     <div className="grid-page">
       {openCell && <button className="scrim" aria-label="关闭菜单" onClick={() => setOpenCell(null)} />}
 
-      <div className="grid-toolbar">
+      {openDay && <button className="scrim" aria-label="关闭统计" onClick={() => setOpenDay(null)} />}
+      {openDay && <DayStatsMenu date={openDay.date} stats={stats.get(openDay.date)!} placement={openDay.placement} />}
+
+      {showTools && <div className="grid-toolbar">
         <button className={'chip' + (levelFilter === 'all' ? ' on' : '')} onClick={() => setLevelFilter('all')}>
           全部
         </button>
@@ -234,6 +257,12 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
         >
           字母班还给药师
         </button>
+        <button className="chip" title="本轮剩下的空白格，按“先法定假、后年休假”填入每人可以用的假期并扣减" onClick={() => runBatch('空白格自动填入假期', planFillBlanks(data))}>
+          空白格填入假期
+        </button>
+        <button className="chip" title="导入的表里已有的 补国庆、调休、补国斓 等，按文字对上是谁的哪天假，并从剩余假期里扣掉" onClick={() => runBatch('调休格子补记扣假', planLinkLeaves(data))}>
+          导入的调休补记扣假
+        </button>
         <span className="toolbar-sep" />
         <button className="stat-button" onClick={() => setShowViolations(!showViolations)} title="点开看具体是哪些人、哪几天">
           违规 <b style={{ color: view.hardCount > 0 ? 'var(--danger)' : '#15803d' }}>{view.hardCount}</b>　提示 <b style={{ color: '#b45309' }}>{view.softCount}</b>
@@ -244,7 +273,7 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
         <span className="legend-item"><span className="swatch s-cover" />被联动改班</span>
         <span className="legend-item"><span className="swatch" style={{ outline: '2px solid #1b2430', outlineOffset: -2 }} />最近一次</span>
         <span className="legend-item"><span className="swatch k-empty" />空白格</span>
-      </div>
+      </div>}
 
       {frozenPending.length > 0 && (
         <div className="menu-note" style={{ margin: '0 0 6px', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', color: '#7a3e00', background: '#fff7ed' }}>
@@ -263,17 +292,39 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
         onScroll={() => {
           // 表格滚动后菜单就对不上格子了，关掉；刚点开时浏览器把格子滚进视野的那一下不算
           if (openCell && Date.now() - openCell.openedAt > 300) setOpenCell(null);
+          setOpenDay(null);
         }}
       >
         <div className="grid-inner">
           <div className="grid-row grid-head">
             <div className="hc">序号</div>
             <div className="hc">姓名</div>
-            {view.dates.map((d) => (
-              <div key={d} className={'hc' + (isWeekend(d) ? ' weekend' : '')}>
-                {shortDate(d)} {weekdayName(d).slice(1)}
-              </div>
-            ))}
+            {view.dates.map((d) => {
+              const s = stats.get(d)!;
+              return (
+                <button
+                  key={d}
+                  className={'hc day' + (isWeekend(d) ? ' weekend' : '')}
+                  title="点开看当天各班次人数和漏排的班次"
+                  aria-expanded={openDay?.date === d}
+                  onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    setOpenCell(null);
+                    setOpenDay({ date: d, placement: { top: r.top, bottom: r.bottom, left: r.left, right: r.right } });
+                  }}
+                >
+                  <b>
+                    {shortDate(d)} {weekdayName(d).slice(1)}
+                  </b>
+                  <span>
+                    {s.total} 人{s.missing.length > 0 && <i>漏{s.missing.length}</i>} ▾
+                  </span>
+                </button>
+              );
+            })}
+            <div className="hc" title={`到 ${shortDate(view.dates[view.dates.length - 1])} 为止：剩余法定假 / 剩余年休假`}>
+              法定/年假
+            </div>
           </div>
 
           {visibleGroups.map((g) => (
@@ -334,7 +385,15 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
                             person={person}
                             dayIndex={dayIndex}
                             placement={openCell.placement}
-                            onStartLeave={(s) => startLeave(person, dayIndex, s)}
+                            onStartLeave={(o) => startLeave(person, dayIndex, o)}
+                            onSetLeave={(o) => {
+                              // 更正主动申请的调休时保留“已申请”的身份，免得又被拉去顶班
+                              const role = view.roles[key] === 'requester' && shift?.category === 'leave' ? 'requester' : 'manual';
+                              const title = `${label(person, dayIndex)} 填入 ${o.text}`;
+                              commitChange('manual', title, [{ personId: person.id, date, from: value, to: leaveCell(data, o), role }]);
+                              setOpenCell(null);
+                              setToast(`已保存：${title}`);
+                            }}
                             onPickShift={(s, warns, violations, swap) => {
                               const title = `${label(person, dayIndex)} 改为 ${s.name}`;
                               if (swap) {
@@ -364,6 +423,10 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
                       </div>
                     );
                   })}
+                  <div className="fx" style={(balances.get(person.id)?.total ?? 0) < 0 ? { color: 'var(--danger)', fontWeight: 700 } : undefined}>
+                    {balances.get(person.id)?.statutoryLeft} / {balances.get(person.id)?.annualLeft}
+                    {(balances.get(person.id)?.owed ?? 0) > 0 && ` 欠${balances.get(person.id)!.owed}`}
+                  </div>
                 </div>
               ))}
             </div>
@@ -435,8 +498,8 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
           requester={leavePerson}
           dayIndex={leave.dayIndex}
           target={leaveTarget}
-          leaveShifts={leaveShifts}
-          leaveShift={view.shiftsById.get(leave.leaveShiftId)!}
+          data={data}
+          option={leave.option}
           result={planResult}
           picked={leave.picked}
           note={leave.note}
@@ -445,7 +508,7 @@ export function ScheduleGrid({ data, view }: { data: AppData; view: ScheduleView
           returnChoice={leave.returnChoice}
           onPickReturn={(c) => setLeave({ ...leave, returnChoice: c })}
           onPick={(i) => setLeave({ ...leave, picked: i, returnChoice: 0 })}
-          onChangeLeave={(s) => setLeave({ ...leave, leaveShiftId: s.id })}
+          onChangeLeave={(option) => setLeave({ ...leave, option })}
           onChangeNote={(note) => setLeave({ ...leave, note })}
           onConfirm={confirmLeave}
           onClose={() => setLeave(null)}

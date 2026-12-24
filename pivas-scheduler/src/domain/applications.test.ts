@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { newApplication, nextRoundDates, processApplications } from './applications';
-import { computeLeaveBalances } from './leaveBalance';
+import { computeBalances } from './leave';
 import { generateNextRound } from './rounds';
 import { currentCells } from './schedule';
 import { createSeedData } from './seed';
@@ -50,11 +50,11 @@ describe('下一轮调休申请表', () => {
     expect(cs.leave?.personId).toBe(worker);
     // 申请人当天变成调休
     const after = currentCells(result.data, round.id)[cellKey(worker, day)];
-    expect(after && 'shiftId' in after && data.shifts.find((s) => s.id === after.shiftId)!.name).toBe('调休');
+    expect(after && 'shiftId' in after && data.shifts.find((s) => s.id === after.shiftId)!.name).toBe('补元旦');
     expect(person('张敏')).toBeTruthy();
   });
 
-  it('同一天先登记的人用掉的顶班人，后登记的人不能再用', () => {
+  it('同一天先登记的人调休后，不会被后登记的人拉回来上班', () => {
     const { data, dates, round } = setup();
     const next = { ...data, rounds: [...data.rounds, round], currentRoundId: round.id };
     const cells = currentCells(next, round.id);
@@ -71,15 +71,13 @@ describe('下一轮调休申请表', () => {
     const result = processApplications(next, round.id);
     const [a1, a2] = result.data.leaveApplications!;
     expect(a1.status).toBe('approved');
-    const first = result.data.changes.find((c) => c.id === a1.changeSetId)!;
-    const used = new Set(first.changes.map((c) => c.personId));
     if (a2.status === 'approved') {
       const second = result.data.changes.find((c) => c.id === a2.changeSetId)!;
-      for (const c of second.changes.slice(1)) expect(used.has(c.personId)).toBe(false);
+      for (const c of second.changes) expect(c.personId).not.toBe(workers[0]);
     }
   });
 
-  it('剩余假期：不还班的调休扣 1 天，撤销后不扣', () => {
+  it('剩余假期：调休扣 1 天，撤销后退回', () => {
     const { data, dates, round } = setup();
     const next = { ...data, rounds: [...data.rounds, round], currentRoundId: round.id };
     const cells = currentCells(next, round.id);
@@ -90,34 +88,12 @@ describe('下一轮调休申请表', () => {
       return s && s.category === 'normal' && s.canTakeLeave && !s.needReturn;
     })!;
     register(next, [[worker, day]]);
-    next.leaveInitial = { [worker]: 5 };
+    next.leaveQuota = { [worker]: { '2026:annual': 3 } };
     const result = processApplications(next, round.id);
     expect(result.approved).toBe(1);
-    let b = computeLeaveBalances(result.data).get(worker)!;
-    expect(b.initial).toBe(5);
-    expect(b.deductions).toHaveLength(1);
-    expect(b.deductions[0].source).toBe('auto');
-    expect(b.current).toBe(4);
-
+    const of = (d: AppData) => computeBalances(d, day).get(worker)!;
+    expect(of(result.data)).toMatchObject({ statutoryTotal: 13, statutoryUsed: 1, statutoryLeft: 12, annualLeft: 3, total: 15 });
     const undone = { ...result.data, changes: result.data.changes.map((c) => ({ ...c, undone: true })) };
-    b = computeLeaveBalances(undone).get(worker)!;
-    expect(b.current).toBe(5);
-  });
-
-  it('需要还班的调休（3-4/3-5/3-7）不扣假期', () => {
-    const data = createSeedData();
-    data.changes.push({
-      id: 'c1',
-      roundId: data.currentRoundId,
-      kind: 'leave',
-      title: '',
-      note: '',
-      at: '',
-      operator: '',
-      undone: false,
-      changes: [],
-      leave: { personId: 'p1', date: '2026-10-21', leaveShiftId: 's35', fromShiftId: 's14', coverPersonId: 'p2', returnStatus: 'done', returnDate: '2026-10-25' },
-    });
-    expect(computeLeaveBalances(data).get('p1')!.deductions).toHaveLength(0);
+    expect(of(undone)).toMatchObject({ statutoryUsed: 0, statutoryLeft: 13, total: 16 });
   });
 });
