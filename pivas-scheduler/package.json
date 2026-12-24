@@ -13,7 +13,7 @@
     "start": "npm run build && electron .",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "dist:win": "npm run build && electron-builder --win nsis portable --ia32 --x64"
+    "dist:win": "npm run build && node scripts/dist-win.mjs"
   },
   "dependencies": {
     "exceljs": "4.4.0",
@@ -35,6 +35,7 @@
   "build": {
     "appId": "com.pivas.scheduler",
     "productName": "静配中心排班系统",
+    "electronDist": ".electron-cache",
     "directories": {
       "output": "release"
     },

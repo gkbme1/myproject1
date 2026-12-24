@@ -22,6 +22,8 @@ npm run dist:win     # 打 Windows 安装包和绿色版（32 位 + 64 位），
 - `静配中心排班系统 Setup 0.3.0.exe`：安装版（32 位和 64 位合在一个安装包里，安装时自动选）
 - `静配中心排班系统 0.3.0.exe`：绿色版，双击就能运行，数据放在 exe 旁边的 `data` 文件夹
 
+下载 Electron 时断线会自动重试并接着上次的进度下；下好的包放在 `.electron-cache`，以后打包不再下载。
+
 打包要在 Win10/11 上做，打出来的程序可以在 Win7 SP1 上运行。
 
 如果手动运行命令，**第一次一定要先 `npm install`**，否则会报 “'tsc' 不是内部或外部命令”。
@@ -30,6 +32,7 @@ npm run dist:win     # 打 Windows 安装包和绿色版（32 位 + 64 位），
 
 ```
 electron/            主进程：窗口、读写数据文件、每日备份
+scripts/dist-win.mjs 打包：先下载 Electron（断点续传），再调用 electron-builder
 src/domain/          数据结构和业务逻辑（不依赖界面，可单独测试）
   types.ts           人员 / 级别 / 班次 / 轮次 / 修改记录 的结构
   schedule.ts        当前排班 = 原始排班 + 未撤销的修改；格子修改链；撤销重做
