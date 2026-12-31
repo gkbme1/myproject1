@@ -29,6 +29,7 @@ export function SchedulePage({ data }: { data: AppData }) {
   const switchRound = useAppStore((s) => s.switchRound);
   // 排班表的筛选和工具默认收起，点“排班表 ▾”再展开
   const [showTools, setShowTools] = useState(false);
+  const [showViolations, setShowViolations] = useState(false);
   const [showNext, setShowNext] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const rounds = sortedRounds(data);
@@ -48,13 +49,12 @@ export function SchedulePage({ data }: { data: AppData }) {
   return (
     <>
       <header className="page-header compact">
-        <h1>排班</h1>
-        <div className="menu-row" style={{ gap: 4 }}>
+        <div className="menu-row" style={{ gap: 4, flexWrap: 'nowrap', flexShrink: 0 }}>
           <button className="btn icon" aria-label="上一轮" disabled={roundPos <= 0} title="上一轮" onClick={() => switchRound(rounds[roundPos - 1].id)}>
             ‹
           </button>
-          <span style={{ fontWeight: 500 }}>
-            第 {view.round.index} 轮 · {dateWithWeekday(dates[0])} ~ {dateWithWeekday(dates[dates.length - 1]).slice(5)}
+          <span style={{ fontWeight: 600 }} title={`${dateWithWeekday(dates[0])} ~ ${dateWithWeekday(dates[dates.length - 1])}`}>
+            第 {view.round.index} 轮 · {dates[0]} ~ {dates[dates.length - 1].slice(5)}
           </span>
           <button
             className="btn icon"
@@ -77,18 +77,27 @@ export function SchedulePage({ data }: { data: AppData }) {
             onClick={() => (tab === 'grid' ? setShowTools(!showTools) : setTab('grid'))}
             aria-current={tab === 'grid' ? 'page' : undefined}
             aria-expanded={tab === 'grid' && showTools}
-            title={tab === 'grid' ? '点开筛选、底色、批量删除、规则检查等工具' : undefined}
+            title={tab === 'grid' ? '点开筛选、底色、批量删除等工具' : undefined}
           >
             排班表 {tab === 'grid' && (showTools ? '▴' : '▾')}
+          </button>
+          <button
+            className="tab"
+            aria-pressed={tab === 'grid' && showViolations}
+            style={{ gap: 4, ...(tab === 'grid' && showViolations ? { background: '#ffedd5', padding: '0 8px' } : {}) }}
+            title="点开看具体是哪些人、哪几天，点一条可以定位到格子"
+            onClick={() => {
+              setShowViolations(tab === 'grid' ? !showViolations : true);
+              if (tab !== 'grid') setTab('grid');
+            }}
+          >
+            违规<b style={{ color: view.hardCount > 0 ? 'var(--danger)' : '#15803d' }}>{view.hardCount}</b>· 提示<b style={{ color: '#b45309' }}>{view.softCount}</b>
           </button>
           {tabButton('history', '修改历史', view.changes.length)}
           {tabButton('requests', '本轮调休记录')}
           {tabButton('applications', '下一轮调休申请', (data.leaveApplications ?? []).filter((a) => a.status === 'pending').length || undefined)}
         </nav>
         <div className="spacer" />
-        <span className="stat">
-          本轮修改 <b style={{ color: '#9a3412' }}>{view.appliedCount}</b>
-        </span>
         <SaveIndicator />
         <button className="btn" onClick={undo} disabled={!canUndo}>
           撤销
@@ -103,7 +112,7 @@ export function SchedulePage({ data }: { data: AppData }) {
 
       {showNext && <NextRoundDialog data={data} onClose={() => setShowNext(false)} />}
       {showExport && <ExportDialog data={data} onClose={() => setShowExport(false)} />}
-      {tab === 'grid' && <ScheduleGrid key={view.round.id} data={data} view={view} showTools={showTools} />}
+      {tab === 'grid' && <ScheduleGrid key={view.round.id} data={data} view={view} showTools={showTools} showViolations={showViolations} onCloseViolations={() => setShowViolations(false)} />}
       {tab !== 'grid' && (
         <div className="page-body">
           {tab === 'history' && <HistoryView data={data} view={view} />}

@@ -36,6 +36,7 @@ export function PlanPanel(props: Props) {
     const onRightHalf = dayIndex >= view.dates.length / 2;
     return { x: onRightHalf ? 96 : Math.max(96, window.innerWidth - 480), y: 120 };
   });
+  const [onlyId, setOnlyId] = useState(''); // 只看动到某个人的方案
   const drag = useRef<{ dx: number; dy: number } | null>(null);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -54,6 +55,9 @@ export function PlanPanel(props: Props) {
   };
 
   const date = view.dates[dayIndex];
+  const involves = (i: number, id: string) => result.plans[i].changes.some((c) => c.personId === id && c.personId !== requester.id);
+  const planPeople = Array.from(new Set(result.plans.flatMap((p) => p.steps.map((s) => s.personId))));
+  const shownPlans = result.plans.map((plan, i) => ({ plan, i })).filter(({ i }) => !onlyId || !planPeople.includes(onlyId) || involves(i, onlyId));
   const nameOf = (id: string) => view.peopleById.get(id)?.name ?? '?';
   const levelOf = (id: string) => {
     const p = view.peopleById.get(id);
@@ -98,7 +102,22 @@ export function PlanPanel(props: Props) {
           </div>
         )}
 
-        {result.plans.map((plan, i) => (
+        {result.plans.length > 5 && (
+          <label className="menu-row" style={{ fontSize: 12 }}>
+            只看动到
+            <select className="input" style={{ height: 26, fontSize: 12 }} value={onlyId} onChange={(e) => setOnlyId(e.target.value)} aria-label="只看动到某个人的方案">
+              <option value="">所有人</option>
+              {planPeople.map((id) => (
+                <option key={id} value={id}>
+                  {nameOf(id)}
+                </option>
+              ))}
+            </select>
+            的方案{onlyId && `（${shownPlans.length} 个）`}
+          </label>
+        )}
+
+        {shownPlans.map(({ plan, i }) => (
           <button
             key={i}
             className={'plan-card' + (i === picked ? ' on' : '')}

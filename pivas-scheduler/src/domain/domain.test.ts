@@ -62,11 +62,11 @@ describe('规则引擎', () => {
     const ids = (...list: Parameters<typeof change>[]) => checkChanges(ctx, list.map((x) => change(...x))).hard.map((v) => v.ruleId);
     expect(ids(['杨帆', 2, '3-6'])).toEqual([]);
     expect(ids(['杨帆', 2, '3-4'])).toEqual(['limit3457']);
-    expect(ids(['杨帆', 2, '3-6'], ['杨帆', 8, '3-6'])).toEqual(expect.arrayContaining(['limit3-6', 'limit34567']));
+    expect(ids(['杨帆', 2, '3-6'], ['杨帆', 8, '3-6'])).toEqual(expect.arrayContaining(['limitEach1', 'limit34567']));
   });
 
-  it('连续上班超过 4 天要拦截，夜班不计入', () => {
-    // 张敏 下标 6~9 已连上 4 天，下标 10 是休，把它改成上班就是 5 天
+  it('连续上班超过 5 天要拦截，夜班不计入', () => {
+    // 张敏 下标 6~9 已连上 4 天，下标 10 是休，把它改成上班就连到最后一天，共 8 天
     const r = checkChanges(ctx, [change('张敏', 10, '3-2')]);
     expect(r.hard.map((v) => v.ruleId)).toContain('consecutive');
   });

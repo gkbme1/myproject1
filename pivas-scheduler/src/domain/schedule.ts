@@ -1,5 +1,6 @@
 import type { AppData, CellChange, CellRole, CellValue, ChangeSet, DateStr, PersonId, Round, ShiftType } from './types';
 import { cellKey } from './types';
+import { applyLongLeaves } from './longLeaveDates';
 
 export function getRound(data: AppData, roundId: string = data.currentRoundId): Round {
   const round = data.rounds.find((r) => r.id === roundId);
@@ -11,7 +12,7 @@ export function roundChanges(data: AppData, roundId: string): ChangeSet[] {
   return data.changes.filter((c) => c.roundId === roundId);
 }
 
-// 当前排班 = 基准排班 + 依次应用本轮所有未撤销的修改
+// 当前排班 = 基准排班 + 依次应用本轮所有未撤销的修改 + 长假登记
 export function currentCells(data: AppData, roundId: string = data.currentRoundId): Record<string, CellValue> {
   const cells: Record<string, CellValue> = { ...getRound(data, roundId).base };
   for (const cs of roundChanges(data, roundId)) {
@@ -20,7 +21,7 @@ export function currentCells(data: AppData, roundId: string = data.currentRoundI
       cells[cellKey(ch.personId, ch.date)] = ch.to;
     }
   }
-  return cells;
+  return applyLongLeaves(data, getRound(data, roundId), cells);
 }
 
 export interface CellHistoryEntry {
@@ -92,6 +93,7 @@ export interface ChangeExtra {
   operator?: string;
   leave?: ChangeSet['leave'];
   warnings?: string[];
+  longLeaveId?: string;
 }
 
 export function makeChangeSet(roundId: string, kind: ChangeSet['kind'], title: string, changes: CellChange[], extra: ChangeExtra = {}): ChangeSet {
@@ -106,6 +108,7 @@ export function makeChangeSet(roundId: string, kind: ChangeSet['kind'], title: s
     changes,
     undone: false,
     ...(extra.leave ? { leave: extra.leave } : {}),
+    ...(extra.longLeaveId ? { longLeaveId: extra.longLeaveId } : {}),
     ...(extra.warnings && extra.warnings.length > 0 ? { warnings: extra.warnings } : {}),
   };
 }

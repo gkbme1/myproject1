@@ -23,9 +23,9 @@ export function BatchDeleteDialog({ view, onClose }: { view: ScheduleView; onClo
     for (const g of view.groups) {
       if (level !== 'all' && g.level.id !== level) continue;
       for (const p of g.people) {
-        if (p.status === 'frozen') continue;
+        if (view.hiddenIds.has(p.id)) continue;
         for (const d of view.dates) {
-          if (d < from || d > to) continue;
+          if (d < from || d > to || view.ruleCtx.onLeave.has(cellKey(p.id, d))) continue;
           const value = view.cells[cellKey(p.id, d)] ?? null;
           if (matchesKind(value, view.shiftOfCell(value), kinds)) out.push({ personId: p.id, date: d, from: value, to: null, role: 'manual' });
         }

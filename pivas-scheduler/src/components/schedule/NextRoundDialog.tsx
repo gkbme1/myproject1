@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { addDays, shortDate, weekdayName } from '../../domain/dates';
-import { generateNextRound } from '../../domain/rounds';
+import { generateNextRound, rotationOwners } from '../../domain/rounds';
 import { getRound } from '../../domain/schedule';
 import type { AppData } from '../../domain/types';
 import { useAppStore } from '../../store/appStore';
@@ -20,7 +20,9 @@ export function NextRoundDialog({ data, onClose }: { data: AppData; onClose(): v
   const peopleById = new Map(data.people.map((p) => [p.id, p]));
   const start = addDays(current.startDate, current.days);
   const end = addDays(start, current.days - 1);
-  const locked = (current.personIds ?? data.people.map((p) => p.id)).map((id) => peopleById.get(id)).filter((p) => p && p.status !== 'active');
+  const moved = new Set(result.moves.map((m) => m.personId));
+  const onLeave = new Set((data.longLeaves ?? []).filter((l) => l.startDate <= start && l.endDate >= current.startDate).map((l) => l.personId));
+  const locked = rotationOwners(data, current).order.filter((p) => !moved.has(p.id) && (p.status !== 'active' || onLeave.has(p.id)));
 
   return (
     <div className="overlay" style={{ background: 'rgba(27, 36, 48, 0.45)' }}>
@@ -33,7 +35,7 @@ export function NextRoundDialog({ data, onClose }: { data: AppData; onClose(): v
         </div>
         <div className="menu-note" style={{ fontSize: 12, lineHeight: 1.8 }}>
           按“班不动、人滚动”生成：每个级别里，排班表每一行的班次规律不变，人往下挪一行，最后一个人挪到第一行。
-          {locked.length > 0 && <>锁行 / 冻结的人留在原来那一行：{locked.map((p) => p!.name).join('、')}。</>}
+          {locked.length > 0 && <>锁行 / 长假的人留在原来那一行：{locked.map((p) => p.name).join('、')}。</>}
           调休、补休这些个人的休假不跟着行走，新一轮里会变成空白格，按下面勾选的顺序再安排。
         </div>
 

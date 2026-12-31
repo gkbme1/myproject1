@@ -211,14 +211,14 @@ describe('规则和每天统计', () => {
     const data = createSeedData();
     data.revision = 3;
     data.rules = getRules(data)
-      .filter((r) => r.id !== 'limit3457' && r.id !== 'limit3-6')
+      .filter((r) => r.id !== 'limit3457' && r.id !== 'limitEach1')
       .map((r) => (r.id === 'noLeave34567' && r.type === 'noLeaveShift' ? { ...r, shifts: ['3-4', '3-5', '3-6', '3-7'] } : r));
     const rules = getRules(upgradeData(data));
     const ids = rules.map((r) => r.id);
-    expect(ids.slice(ids.indexOf('limit34567'), ids.indexOf('limit34567') + 3)).toEqual(['limit34567', 'limit3457', 'limit3-6']);
+    expect(ids.slice(ids.indexOf('limit34567'), ids.indexOf('limit34567') + 3)).toEqual(['limit34567', 'limit3457', 'limitEach1']);
     expect(rules.find((r) => r.id === 'noLeave34567')).toMatchObject({ shifts: ['3-4', '3-5', '3-6', '3-7', '夜1', '夜2', '帮夜'] });
     expect(describeRule(rules.find((r) => r.id === 'bangyeSunday')!)).toBe('周日不上 帮夜');
-    expect(describeRule(rules.find((r) => r.id === 'limit3-6')!)).toBe('3-6 每人每轮最多 1 个');
+    expect(describeRule(rules.find((r) => r.id === 'limitEach1')!)).toBe('3-6、3-8 每人每轮各最多 1 个');
   });
 
   it('按 2 / 3 / 4 / 字母统计人数，列出漏排的班；周末不排的班不算漏', () => {

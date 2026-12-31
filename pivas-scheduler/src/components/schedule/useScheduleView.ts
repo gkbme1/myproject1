@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { roundDates } from '../../domain/dates';
 import { buildRuleContext, evaluate } from '../../domain/rulesEngine';
 import type { Violation } from '../../domain/rulesEngine';
+import { isHiddenIn } from '../../domain/longLeaveDates';
 import { cellLastRole, currentCells, getRound, roundChanges } from '../../domain/schedule';
 import type { AppData, CellValue, Level, Person, ShiftType } from '../../domain/types';
 import { cellKey } from '../../domain/types';
@@ -35,6 +36,9 @@ export function useScheduleView(data: AppData) {
       ? round.personIds.map((id) => peopleById.get(id)).filter((p): p is Person => !!p)
       : [...data.people].sort((a, b) => a.order - b.order);
     const rowNumber = new Map(roundPeople.map((p, i) => [p.id, i + 1]));
+
+    // 整轮都在休长假的人：默认不显示
+    const hiddenIds = new Set(roundPeople.filter((p) => isHiddenIn(data, p, dates)).map((p) => p.id));
 
     const groups: PersonGroup[] = [...data.levels]
       .sort((a, b) => a.order - b.order)
@@ -73,6 +77,7 @@ export function useScheduleView(data: AppData) {
       levelsById,
       roundPeople,
       rowNumber,
+      hiddenIds,
       changes,
       modified,
       groups,

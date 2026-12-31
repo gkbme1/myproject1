@@ -57,7 +57,7 @@ export const LEVEL_PRIORITY: Record<string, string[]> = {
 const CATEGORY_RANK: Record<string, number> = { normal: 0, custom: 1, special: 2, exclusive: 3, pharmacist: 3 };
 
 const MAX_STEPS = 3; // 最多几个人接班（不含申请人）
-const MAX_PLANS = 30;
+const MAX_PLANS = 200;
 const MAX_CHECKS = 4000;
 const MAX_EXCLUDED = 10;
 
@@ -68,6 +68,8 @@ interface SearchOptions {
   leaveShiftId: ShiftId;
   maxSteps?: number;
   allowRest?: boolean; // 不管“休锁定”规则，也可以拉当天休息的人顶班（长假分配找不到人时用）
+  // 动“休”时优先谁：这个人本轮有几天调休 / 空白格可以换成休（越多越靠前，0 天的排最后）
+  restSpare?: (personId: PersonId) => number;
   requesterTo?: CellValue; // 申请人那一格改成什么，默认是 leaveShiftId
 }
 
@@ -90,8 +92,9 @@ function findBalanceSwap(
     return v && 'shiftId' in v ? ctx.shiftsById.get(v.shiftId) ?? null : null;
   };
   const dist = (d: string) => Math.abs(new Date(d).getTime() - new Date(leaveDate).getTime());
+  const away = (pid: string, d: DateStr) => ctx.onLeave.has(cellKey(pid, d));
   const candidates = ctx.dates
-    .filter((d) => d !== leaveDate && !touched.has(cellKey(mover.id, d)) && !touched.has(cellKey(partner.id, d)))
+    .filter((d) => d !== leaveDate && !away(mover.id, d) && !away(partner.id, d) && !touched.has(cellKey(mover.id, d)) && !touched.has(cellKey(partner.id, d)))
     .filter((d) => shiftAt(mover.id, d)?.id === shift.id)
     .filter((d) => {
       const other = shiftAt(partner.id, d);
@@ -129,7 +132,7 @@ function findBalanceSwap(
 
 // 当前排班里这个人当天能不能被拉进链条：能接 target 吗（只看级别和人员特例）
 function eligible(person: Person, target: ShiftType): string {
-  if (person.status === 'frozen') return '已冻结，暂时不排班';
+  if (person.status === 'frozen') return '长假中，暂时不排班';
   return canPersonWork(person, target);
 }
 
@@ -163,7 +166,7 @@ export function findLeavePlans(opts: SearchOptions): PlanSearchResult {
       if (ch.date === date && ch.personId !== requesterId && ch.role === 'requester' && isRequesterCell(ctx, ch.personId, date)) lockedBy.set(ch.personId, cs.title);
     }
   }
-  const others = ctx.people.filter((p) => p.id !== requesterId && !lockedBy.has(p.id));
+  const others = ctx.people.filter((p) => p.id !== requesterId && !lockedBy.has(p.id) && !ctx.onLeave.has(cellKey(p.id, date)));
   // 链条末端（万能格）：删除班次留下的空白格、当天调休 / 补休、当天休息的人
   // 收尾优先级：空白格 > 调休 / 补休 > 休（拉休息的人来顶班会占掉他一个休息日，放最后）
   const endRank = (p: Person) => {
@@ -171,6 +174,7 @@ export function findLeavePlans(opts: SearchOptions): PlanSearchResult {
     if (v === null) return 0;
     return shiftOf(p.id)?.category === 'leave' ? 1 : 2;
   };
+  const restRank = (p: Person) => (opts.restSpare ? [shiftOf(p.id)?.category === 'off' && opts.restSpare(p.id) === 0 ? 1 : 0] : []);
   // “休锁定”规则打开时，排好的休不参与联动
   const restAllowed = opts.allowRest || !isRestLocked(ctx.data);
   const freePeople = others.filter((p) => {
@@ -222,8 +226,9 @@ export function findLeavePlans(opts: SearchOptions): PlanSearchResult {
     exclude(pid, `${name}：当天已申请调休（${title}），不再参与其他调休方案`);
   }
 
-  const firstReason = (vs: Violation[]) => vs[0]?.message ?? '';
   const peopleById = new Map(ctx.data.people.map((p) => [p.id, p]));
+  const firstReason = (vs: Violation[], personId?: PersonId) =>
+    vs[0] ? (vs[0].personId && vs[0].personId !== personId ? `${peopleById.get(vs[0].personId)?.name ?? ''} ` : '') + vs[0].message : '';
   const warningsOf = (vs: Violation[]) =>
     vs.map((v) => (v.personId ? `${peopleById.get(v.personId)?.name ?? ''}：${v.message}` : v.message));
 
@@ -266,11 +271,11 @@ export function findLeavePlans(opts: SearchOptions): PlanSearchResult {
         checks++;
         const result = checkChanges(ctx, changes);
         if (result.hard.length > 0) {
-          if (step === 1) exclude(f.id, `${f.name} 接 ${need.name}：${firstReason(result.hard)}`);
+          if (step === 1) exclude(f.id, `${f.name} 接 ${need.name}：${firstReason(result.hard, f.id)}`);
           continue;
         }
         found.push({
-          rank: [step, result.soft.length + swapNotes.length > 0 ? 1 : 0, endRank(f), levelRank(f), ...partial.ownShifts.slice(1).map((s) => CATEGORY_RANK[s.category] ?? 2), ...movers.map(levelRank)],
+          rank: [...restRank(f), step, result.soft.length + swapNotes.length > 0 ? 1 : 0, endRank(f), -(shiftOf(f.id)?.category === 'off' ? opts.restSpare?.(f.id) ?? 0 : 0), levelRank(f), ...partial.ownShifts.slice(1).map((s) => CATEGORY_RANK[s.category] ?? 2), ...movers.map(levelRank)],
           steps: [
             ...partial.chain.slice(1).map((p, i) => ({
               personId: p.id,
@@ -289,6 +294,7 @@ export function findLeavePlans(opts: SearchOptions): PlanSearchResult {
 
       // 延伸：在上班的人接这个班，把自己的班空出来交给下一步
       if (step === maxSteps) continue;
+      const partialCtx = { ...ctx, cells: applyChangesToCells(ctx.cells, partial.changes) };
       for (const w of workingPeople) {
         if (used.has(w.id) || checks >= MAX_CHECKS) continue;
         const own = shiftOf(w.id)!;
@@ -297,11 +303,11 @@ export function findLeavePlans(opts: SearchOptions): PlanSearchResult {
         const changes: CellChange[] = [...partial.changes, { personId: w.id, date, from: valueOf(w.id), to: { shiftId: need.id }, role: 'cover' }];
         // 只检查这个人自己：他换班之后有没有违规。当天人数要等链条闭合才算数
         checks++;
-        const result = checkChanges({ ...ctx, cells: applyChangesToCells(ctx.cells, partial.changes) }, [changes[changes.length - 1]]);
+        const result = checkChanges(partialCtx, [changes[changes.length - 1]]);
         // 数量限制班次超出的，链条闭合时会用跨天换班抵消，这里先不拦
         const blocking = result.hard.filter((v) => v.personId === w.id && !(isBalance(need) && limitIds.has(v.ruleId)));
         if (blocking.length > 0) {
-          if (step === 1) exclude(w.id, `${w.name} 接 ${need.name}：${firstReason(blocking)}`);
+          if (step === 1) exclude(w.id, `${w.name} 接 ${need.name}：${firstReason(blocking, w.id)}`);
           continue;
         }
         next.push({ chain: [...partial.chain, w], ownShifts: [...partial.ownShifts, own], changes });

@@ -1,14 +1,15 @@
 import { Fragment, useMemo, useState } from 'react';
 import { SaveIndicator } from '../components/SaveIndicator';
 import { addDays, formatDate, roundDates, shortDate, weekdayName } from '../domain/dates';
-import { annualTypeId, computeBalances, describeLeaveRef, getLeaveConfig, leaveYearOn, quotaOf } from '../domain/leave';
+import { annualTypeId, compUses, computeBalances, annualEnd, describeLeaveRef, getLeaveConfig, statutoryEnd, leaveYearOn, quotaOf } from '../domain/leave';
+import { leaveDays } from '../components/LongLeaveForm';
 import type { LeaveUse } from '../domain/leave';
 import { getRound } from '../domain/schedule';
-import type { AppData, LeaveType, LeaveYear, LevelId } from '../domain/types';
+import type { AppData, LongLeave, LeaveType, LeaveYear, LevelId } from '../domain/types';
 import { levelLabel } from '../domain/types';
 import { useAppStore } from '../store/appStore';
 
-const COLUMNS = '44px 90px 160px repeat(6, 76px) 56px 56px 64px 76px minmax(110px, 1fr)';
+const COLUMNS = '44px 80px 140px repeat(6, 70px) 64px 50px 50px 56px 70px 56px 110px minmax(90px, 1fr)';
 
 // 剩余 n 天法定假：先用日期早的，所以剩下的是日期靠后的 n 天
 function keepLatest(year: LeaveYear, n: number): Record<string, number> {
@@ -33,8 +34,15 @@ export function LeavePage({ data }: { data: AppData }) {
   });
   const [yearPick, setYearPick] = useState<string | null>(null);
   const year = config.years.find((y) => y.id === yearPick) ?? leaveYearOn(config, asOf);
-  const expired = asOf >= year.resetDate;
-  const balances = useMemo(() => computeBalances(data, asOf < year.resetDate ? asOf : year.resetDate, year.id), [data, asOf, year.id, year.resetDate]);
+  const annualExpired = asOf >= annualEnd(year);
+  const statutoryExpired = asOf >= statutoryEnd(year);
+  const balances = useMemo(() => computeBalances(data, asOf, year.id), [data, asOf, year.id]);
+  // 补休明细、长假按所选年度的公历年统计
+  const inYear = (date: string) => date.startsWith(year.id);
+  const comps = useMemo(() => compUses(data), [data]).filter((c) => inYear(c.date));
+  const longLeaves = (data.longLeaves ?? []).filter((l) => l.startDate <= `${year.id}-12-31` && l.endDate >= `${year.id}-01-01`);
+  const daysInYear = (l: LongLeave) =>
+    leaveDays({ startDate: l.startDate < `${year.id}-01-01` ? `${year.id}-01-01` : l.startDate, endDate: l.endDate > `${year.id}-12-31` ? `${year.id}-12-31` : l.endDate });
   const [levelFilter, setLevelFilter] = useState<LevelId | 'all'>('all');
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -47,9 +55,15 @@ export function LeavePage({ data }: { data: AppData }) {
   const maxStatutory = year.types.reduce((n, t) => n + t.days, 0);
   const annual = annualTypeId(year.id);
 
+  const nameOf = (id: string) => data.people.find((p) => p.id === id)?.name ?? '?';
+  const longText = (list: LongLeave[]) => {
+    const byType = new Map<string, number>();
+    for (const l of list) byType.set(l.type, (byType.get(l.type) ?? 0) + daysInYear(l));
+    return Array.from(byType, ([t, n]) => `${t} ${n} 天`).join('、');
+  };
   const useText = (u: LeaveUse) =>
     `${u.date.slice(0, 4)}/${shortDate(u.date)} ${weekdayName(u.date)} · ${data.people.find((p) => p.id === u.userId)?.name ?? '?'} 休 ${u.text} · ${describeLeaveRef(data, u.ref, config)} · ${
-      u.roundIndex === null ? '下一轮申请占用中' : `第 ${u.roundIndex} 轮`
+      u.longLeaveId ? '长假抵用' : u.roundIndex === null ? '下一轮申请占用中' : `第 ${u.roundIndex} 轮`
     }`;
 
   return (
@@ -112,13 +126,18 @@ export function LeavePage({ data }: { data: AppData }) {
         {showConfig && <ConfigEditor data={data} year={year} />}
 
         <div className="menu-note" style={{ fontSize: 12 }}>
-          {year.id} 年的假 {year.resetDate} 重置，没休的折算工资、不能再用。
-          {expired && <b style={{ color: 'var(--danger)' }}>　统计日期已过重置日，下面是重置时剩下的天数。</b>}
+          {year.id} 年：年休假{year.annualReset === false ? '不重置，没休完的一直能用' : ` ${annualEnd(year)} 重置，没休的折算工资、不能再用`}；法定假
+          {year.statutoryReset ? ` ${statutoryEnd(year)} 重置` : '不重置，没休完的一直能用，新年度里算在“往年结转”'}。
+          {(annualExpired || statutoryExpired) && (
+            <b style={{ color: 'var(--danger)' }}>
+              　统计日期已过{[annualExpired ? '年休假' : '', statutoryExpired ? '法定假' : ''].filter(Boolean).join('、')}的重置日，下面显示的是重置时剩下的天数。
+            </b>
+          )}
           　年中开始用时，“初始”填现在实际还没休的天数；法定假填 3，表示只剩日期最靠后的 3 天，要指定是哪几天请展开这个人修改。
         </div>
 
-        <div className="card" style={{ overflowX: 'auto' }}>
-          <div style={{ minWidth: 1100 }}>
+        <div className="card" style={{ overflowX: 'auto', flexShrink: 0 }}>
+          <div style={{ minWidth: 1290 }}>
             <div className="table-row table-head" style={{ gridTemplateColumns: COLUMNS }}>
               <span>序号</span>
               <span>姓名</span>
@@ -129,10 +148,13 @@ export function LeavePage({ data }: { data: AppData }) {
               <span className="center">年休假<br />初始</span>
               <span className="center">年休假<br />已扣</span>
               <span className="center">年休假<br />剩余</span>
+              <span className="center" title="以前年度没休完、现在还能用的">往年<br />结转</span>
               <span className="center" title="借给同事的，已算在“已扣”里">借出</span>
               <span className="center" title="向同事借的，扣在同事名下">借入</span>
               <span className="center" title="向系统（医院）借、还没还上的">欠系统</span>
-              <span className="center" title="法定剩余 + 年假剩余 − 欠系统">合计剩余</span>
+              <span className="center" title="法定剩余 + 年假剩余 + 往年结转 − 欠系统">合计剩余</span>
+              <span className="center" title="补休天数（不扣法定假和年假），展开看明细">补休</span>
+              <span title="本年度内的长假天数">长假</span>
               <span>明细</span>
             </div>
             {people.map((p, i) => {
@@ -141,6 +163,9 @@ export function LeavePage({ data }: { data: AppData }) {
               const open = expanded === p.id;
               const color = (n: number) => ({ fontWeight: 700, color: n < 0 ? 'var(--danger)' : n === 0 ? 'var(--warn)' : '#15803d' });
               const old = data.leaveInitial?.[p.id];
+              const myLong = longLeaves.filter((l) => l.personId === p.id);
+              const myComps = comps.filter((c) => c.userId === p.id || c.ownerId === p.id);
+              const records = b.uses.length + b.borrowedUses.length + myComps.length + myLong.length;
               return (
                 <Fragment key={p.id}>
                   <div className="table-row" style={{ gridTemplateColumns: COLUMNS, fontSize: 13, minHeight: 34 }}>
@@ -159,13 +184,16 @@ export function LeavePage({ data }: { data: AppData }) {
                     </span>
                     <span className="center">{b.annualUsed || ''}</span>
                     <span className="center" style={color(b.annualLeft)}>{b.annualLeft}</span>
+                    <span className="center">{b.carried || ''}</span>
                     <span className="center">{b.lent || ''}</span>
                     <span className="center">{b.borrowed || ''}</span>
                     <span className="center" style={b.owed > 0 ? { color: 'var(--danger)', fontWeight: 700 } : undefined}>{b.owed || ''}</span>
                     <span className="center" style={color(b.total)}>{b.total}</span>
+                    <span className="center">{comps.filter((c) => c.userId === p.id).length || ''}</span>
+                    <span>{longText(myLong)}</span>
                     <span>
                       <button className="menu-link" style={{ padding: 0, color: 'var(--primary)', fontSize: 12 }} onClick={() => setExpanded(open ? null : p.id)}>
-                        {open ? '收起' : b.uses.length + b.borrowedUses.length > 0 ? `查看 ${b.uses.length + b.borrowedUses.length} 条` : '每种假'}
+                        {open ? '收起' : records > 0 ? `查看 ${records} 条` : '每种假'}
                       </button>
                     </span>
                   </div>
@@ -188,6 +216,20 @@ export function LeavePage({ data }: { data: AppData }) {
                           <div key={k}>{useText(u)}</div>
                         ))}
                         {b.uses.length + b.borrowedUses.length === 0 && <span className="muted">{year.id} 年度还没有扣减</span>}
+                        {myComps.map((c, k) => (
+                          <div key={'c' + k}>
+                            补休：{c.date.slice(0, 4)}/{shortDate(c.date)} {weekdayName(c.date)} · {nameOf(c.userId)} 休 {c.text}
+                            {c.ownerId && ` · 用 ${nameOf(c.ownerId)} 的补休`}
+                            {c.detail && ` · ${c.detail}`} · 第 {c.roundIndex} 轮
+                          </div>
+                        ))}
+                        {myLong.map((l) => (
+                          <div key={l.id}>
+                            长假：{l.type} {l.startDate} ~ {l.endDate}，共 {leaveDays(l)} 天
+                            {l.offsets.length > 0 ? `，抵用 ${l.offsets.length} 天（见上面的扣减）` : '，没有抵用法定假和年假'}
+                            {l.note && ` · ${l.note}`}
+                          </div>
+                        ))}
                         {old !== undefined && <div className="muted">旧版填的初始假期：{old} 天（不分法定假和年休假，已不参与计算）</div>}
                       </div>
                     </div>
@@ -253,10 +295,20 @@ function ConfigEditor({ data, year }: { data: AppData; year: LeaveYear }) {
   return (
     <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10, flexShrink: 0 }}>
       <div className="menu-row" style={{ gap: 14, fontSize: 13 }}>
-        <label className="menu-row">
-          {year.id} 年的假重置日期
-          <input className="input" type="date" style={{ height: 28 }} value={year.resetDate} onChange={(e) => e.target.value > year.startDate && saveYear({ resetDate: e.target.value })} />
-        </label>
+        <ResetEditor
+          label={`${year.id} 年法定假重置`}
+          on={!!year.statutoryReset}
+          date={year.statutoryResetDate ?? year.resetDate}
+          min={year.startDate}
+          onChange={(on, date) => saveYear({ statutoryReset: on, statutoryResetDate: date })}
+        />
+        <ResetEditor
+          label={`${year.id} 年年休假重置`}
+          on={year.annualReset !== false}
+          date={year.resetDate}
+          min={year.startDate}
+          onChange={(on, date) => saveYear({ annualReset: on, resetDate: date })}
+        />
         <label className="menu-row">
           年休假默认天数
           <NumberInput value={year.annualDays} onCommit={(n) => saveYear({ annualDays: n })} label="年休假默认天数" />
@@ -320,6 +372,22 @@ function ConfigEditor({ data, year }: { data: AppData; year: LeaveYear }) {
         </button>
       </div>
     </div>
+  );
+}
+
+// 是否重置：选“是”才需要填日期
+function ResetEditor({ label, on, date, min, onChange }: { label: string; on: boolean; date: string; min: string; onChange(on: boolean, date: string): void }) {
+  return (
+    <span className="menu-row" role="radiogroup" aria-label={label}>
+      <b>{label}</b>
+      <label className="menu-row" style={{ gap: 2 }}>
+        <input type="radio" name={label} checked={on} onChange={() => onChange(true, date)} />是
+      </label>
+      <label className="menu-row" style={{ gap: 2 }}>
+        <input type="radio" name={label} checked={!on} onChange={() => onChange(false, date)} />否
+      </label>
+      {on && <input className="input" type="date" aria-label={`${label}日期`} style={{ height: 28 }} value={date} onChange={(e) => e.target.value > min && onChange(true, e.target.value)} />}
+    </span>
   );
 }
 

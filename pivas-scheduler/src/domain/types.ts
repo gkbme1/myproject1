@@ -60,7 +60,28 @@ export interface Person {
 // 一个格子的内容：某个班次，或者自定义文字，或者空白（删除班次后留下的可接班空位）。
 // text：导入时表格里的原文和班次名不一样时保留原文（如"调休张"按调休算，界面仍显示"调休张"）
 // leave：休假的格子扣的是谁的哪一种假；没有时表示没扣（休、补休、导入的原始排班）
-export type CellValue = { shiftId: ShiftId; text?: string; leave?: LeaveRef } | { custom: string } | null;
+// comp：补休的明细（用谁的补休、婚假 / 丧假等），只登记不扣假
+// longLeaveId：长假格子，对应哪一条长假登记
+export type CellValue = { shiftId: ShiftId; text?: string; leave?: LeaveRef; comp?: CompInfo } | { custom: string; longLeaveId?: string } | null;
+
+export interface CompInfo {
+  ownerId?: PersonId; // 用哪位同事的补休
+  detail?: string; // 婚假、丧假、或自己填的说明
+}
+
+// ---------- 长假（产假、病假…） ----------
+// 起止日期之间，除了还没分出去的班，格子都显示“长假”，不参与联动
+export interface LongLeave {
+  id: string;
+  personId: PersonId;
+  type: string; // 产假 / 病假 / 自己填
+  startDate: DateStr;
+  endDate: DateStr; // 含这一天
+  releaseRest: boolean; // 回来那一轮剩下的班也分给别人，变成空白格
+  offsets: LeaveRef[]; // 抵用的法定假、年休假
+  note: string;
+  createdAt: string;
+}
 
 // ---------- 假期 ----------
 export interface LeaveRef {
@@ -82,7 +103,10 @@ export interface LeaveType {
 export interface LeaveYear {
   id: string; // 2026
   startDate: DateStr; // 年休假从这天起可以用
-  resetDate: DateStr; // 这天重置，没休的折算工资，不能再用
+  annualReset?: boolean; // 年休假是否重置，默认是
+  resetDate: DateStr; // 年休假这天重置，没休的折算工资，不能再用
+  statutoryReset?: boolean; // 法定假是否重置，默认否：没休完的一直接着用
+  statutoryResetDate?: DateStr; // 法定假重置日期，没填时和年休假同一天
   annualDays: number; // 每人默认年休假天数
   types: LeaveType[];
 }
@@ -145,6 +169,7 @@ export interface ChangeSet {
   undone: boolean; // 被撤销后保留在日志里，界面上显示为"已撤销"
   undoneAt?: string;
   leave?: LeaveInfo; // 调休类修改的附加信息，供"调休申请记录"汇总
+  longLeaveId?: string; // 长假分配：对应哪条长假登记
   applicationId?: string; // 由“下一轮调休申请表”自动安排时，对应的申请
   warnings?: string[]; // 执行时被确认放行的软规则提示
 }
@@ -170,6 +195,10 @@ export type RuleConfig =
   // shift 可以写多个班次，用顿号或逗号分隔（如 “3-2、3-4、3-5、3-7、D”）
   | { id: string; type: 'noShiftOnWeekday'; enabled: boolean; severity: RuleSeverity; shift: string; weekdays: number[] }
   | { id: string; type: 'roundGroupLimit'; enabled: boolean; severity: RuleSeverity; shifts: string[]; max: number }
+  // 列出的班次各自有上限，不合计（如 3-6、3-8 各最多 1 个）
+  | { id: string; type: 'roundEachLimit'; enabled: boolean; severity: RuleSeverity; shifts: string[]; max: number }
+  // 这些班次视为另一个班次，按它的规则约束（如 Z菌、Z破 视为 Z）
+  | { id: string; type: 'shiftAlias'; enabled: boolean; severity: RuleSeverity; shifts: string[]; shift: string }
   | { id: string; type: 'minRestDays'; enabled: boolean; severity: RuleSeverity; normal: number; withShift: string; withShiftDays: number }
   // 每天人数：min/max 是周一到周五；weekendMin/weekendMax 有值时周六、周日单独按它判断（如 3 班周末可以多排）
   | ({ id: string; type: 'dailyHeadcount'; enabled: boolean; severity: RuleSeverity; shift: string; min: number; max: number } & WeekendRange)
@@ -211,6 +240,8 @@ export interface AppData {
   leaveApplications?: LeaveApplication[]; // 下一轮调休申请表（登记后在生成下一轮时自动处理）
   leaveInitial?: Record<PersonId, number>; // 0.2.0 及以前的初始假期（不分法定假和年休假），只留作参考
   leaveConfig?: LeaveConfig; // 假期名称、日期、年度重置；没有时用默认的 13 天法定假 + 5 天年休假
+  longLeaves?: LongLeave[]; // 长假登记
+  linkCheckedRounds?: string[]; // 点过“导入的调休补记扣假”的轮次：没对上的格子一直标红，直到处理完
   leaveQuota?: Record<PersonId, Record<string, number>>; // 每人每种假的初始天数，没填的按年度设置
 }
 
@@ -227,6 +258,7 @@ export interface LeaveApplication {
   summary?: string; // 通过时的顶班安排说明
   changeSetId?: string; // 通过时自动生成的修改记录
   leave?: LeaveRef; // 扣哪一种假；待处理时先占用，被拒绝后退回
+  comp?: CompInfo; // 补休明细（不扣假）
   leaveShiftId?: string; // 通过时写进格子的班次
   cellText?: string; // 通过时格子里显示的文字（备注原文，如“补国庆”）
 }
@@ -242,6 +274,6 @@ export function cellKey(personId: PersonId, date: DateStr): string {
 
 export function sameCell(a: CellValue, b: CellValue): boolean {
   if (a === null || b === null) return a === b;
-  if ('shiftId' in a) return 'shiftId' in b && a.shiftId === b.shiftId && (a.text ?? '') === (b.text ?? '') && a.leave?.typeId === b.leave?.typeId && a.leave?.ownerId === b.leave?.ownerId;
+  if ('shiftId' in a) return 'shiftId' in b && a.shiftId === b.shiftId && (a.text ?? '') === (b.text ?? '') && a.leave?.typeId === b.leave?.typeId && a.leave?.ownerId === b.leave?.ownerId && a.comp?.ownerId === b.comp?.ownerId && a.comp?.detail === b.comp?.detail;
   return 'custom' in b && a.custom === b.custom;
 }

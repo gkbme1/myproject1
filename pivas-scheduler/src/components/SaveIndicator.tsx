@@ -23,9 +23,9 @@ export function SaveIndicator() {
     );
   }
   return (
-    <div className="save-status">
+    <div className="save-status" title="每次改动都会自动保存">
       <span className="dot" />
-      {savedAt ? `已自动保存 · ${formatTime(savedAt)}` : '已自动保存'}
+      {savedAt ? `已保存 ${formatTime(savedAt).slice(0, 5)}` : '已自动保存'}
     </div>
   );
 }

@@ -3,7 +3,7 @@ import { newApplication, processApplications } from '../domain/applications';
 import { currentCells, lastAppliedIndex, makeChangeSet, redoCandidateIndex, roundChanges } from '../domain/schedule';
 import { cellKey } from '../domain/types';
 import type { ChangeExtra } from '../domain/schedule';
-import type { AppData, AppSettings, CellChange, ChangeKind, LeaveApplication, LeaveConfig, LeaveRef, Person, Round, RuleConfig, ShiftId, ShiftType } from '../domain/types';
+import type { AppData, AppSettings, CellChange, ChangeKind, CompInfo, LeaveApplication, LeaveConfig, LeaveRef, LongLeave, Person, Round, RuleConfig, ShiftId, ShiftType } from '../domain/types';
 import { createSeedData } from '../domain/seed';
 import { upgradeData } from '../domain/upgrade';
 import { leaveCell, planFillBlanks } from '../domain/leave';
@@ -47,10 +47,13 @@ interface AppState {
   // returnLetters：先把别的级别上的字母班还给药师的空白格，再处理调休申请
   // fillBlanks：最后剩下的空白格自动填入每人可以用的假期
   addRound(round: Round, processApplications?: boolean, returnLetters?: boolean, fillBlanks?: boolean): void;
-  addApplication(personId: string, date: string, note: string, leave?: LeaveRef): void;
+  addApplication(personId: string, date: string, note: string, leave?: LeaveRef, comp?: CompInfo): void;
   removeApplication(id: string): void;
   clearApplications(): void;
-  setApplicationLeave(id: string, option: Pick<LeaveOption, 'ref' | 'text'>): void;
+  setApplicationLeave(id: string, option: Pick<LeaveOption, 'ref' | 'text' | 'comp'>): void;
+  saveLongLeave(leave: LongLeave): void; // 登记 / 修改长假
+  removeLongLeave(id: string): void;
+  setLinkChecked(roundId: string, on: boolean): void; // 没对上假期的调休格子标红
   setLeaveQuota(values: Record<string, Record<string, number>>): void; // 每人每种假的初始天数
   setLeaveConfig(config: LeaveConfig): void;
   addPerson(person: Person, addToCurrentRound: boolean): void;
@@ -225,8 +228,8 @@ export const useAppStore = create<AppState>((set, get) => {
       });
       set({ page: 'schedule', scheduleTab: processed ? 'applications' : 'grid', historyFocus: null });
     },
-    addApplication(personId, date, note, leave) {
-      updateData((data) => ({ ...data, leaveApplications: [...(data.leaveApplications ?? []), newApplication(personId, date, note, leave)] }));
+    addApplication(personId, date, note, leave, comp) {
+      updateData((data) => ({ ...data, leaveApplications: [...(data.leaveApplications ?? []), newApplication(personId, date, note, leave, comp)] }));
     },
     removeApplication(id) {
       updateData((data) => ({ ...data, leaveApplications: (data.leaveApplications ?? []).filter((a) => a.id !== id) }));
@@ -240,7 +243,7 @@ export const useAppStore = create<AppState>((set, get) => {
         const app = (data.leaveApplications ?? []).find((a) => a.id === id);
         if (!app) return data;
         const to = leaveCell(data, option);
-        const patch: Partial<LeaveApplication> = { note: option.text, leave: option.ref ?? undefined };
+        const patch: Partial<LeaveApplication> = { note: option.text, leave: option.ref ?? undefined, comp: option.comp };
         const cs = data.changes.find((c) => c.id === app.changeSetId);
         const approved = app.status === 'approved' && !!cs && !cs.undone;
         if (approved) Object.assign(patch, { leaveShiftId: to.shiftId, cellText: to.text });
@@ -254,6 +257,23 @@ export const useAppStore = create<AppState>((set, get) => {
           { personId: app.personId, date: app.date, from, to, role: 'requester' },
         ], { operator: data.settings?.operator });
         return { ...data, leaveApplications, changes: [...data.changes, change] };
+      });
+    },
+    saveLongLeave(leave) {
+      updateData((data) => ({
+        ...data,
+        longLeaves: [...(data.longLeaves ?? []).filter((l) => l.id !== leave.id), leave],
+        // 以前没填日期、直接冻结的人，填了日期就按日期算
+        people: data.people.map((p) => (p.id === leave.personId && p.status === 'frozen' ? { ...p, status: 'active' } : p)),
+      }));
+    },
+    removeLongLeave(id) {
+      updateData((data) => ({ ...data, longLeaves: (data.longLeaves ?? []).filter((l) => l.id !== id) }));
+    },
+    setLinkChecked(roundId, on) {
+      updateData((data) => {
+        const rest = (data.linkCheckedRounds ?? []).filter((id) => id !== roundId);
+        return { ...data, linkCheckedRounds: on ? [...rest, roundId] : rest };
       });
     },
     setLeaveQuota(values) {
@@ -287,6 +307,7 @@ export const useAppStore = create<AppState>((set, get) => {
           people: data.people.filter((p) => p.id !== personId),
           rounds: data.rounds.map((r) => (r.personIds ? { ...r, personIds: r.personIds.filter((id) => id !== personId) } : r)),
           leaveApplications: (data.leaveApplications ?? []).filter((a) => a.personId !== personId),
+          longLeaves: (data.longLeaves ?? []).filter((l) => l.personId !== personId),
           leaveInitial,
           leaveQuota,
         };

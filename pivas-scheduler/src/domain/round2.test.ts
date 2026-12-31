@@ -50,7 +50,7 @@ describe('老数据自动升级', () => {
     const ids = getRules(up).map((r) => r.id);
     expect(ids).not.toContain('count3(10)');
     expect(ids).not.toContain('3(10)alternate');
-    expect(ids).toEqual(expect.arrayContaining(['countEach2', 'limit3-8', 'noWeekend3-2', 'countEach0-1']));
+    expect(ids).toEqual(expect.arrayContaining(['countEach2', 'limitEach1', 'noWeekend3-2', 'countEach0-1']));
     expect(getRules(up).find((r) => r.id === 'consecutive')!.enabled).toBe(false);
 
     // 只升级一次
@@ -81,7 +81,7 @@ describe('新班次规则', () => {
 
   it('3-8 每人每轮最多 1 个', () => {
     // 陈静示例数据里已有 1 个 3-8
-    expect(checkChanges(ctx, [set('陈静', 7, '3-8')]).hard.map((v) => v.ruleId)).toContain('limit3-8');
+    expect(checkChanges(ctx, [set('陈静', 7, '3-8')]).hard.map((v) => v.ruleId)).toContain('limitEach1');
   });
 
   it('4-1 这类班每天 0~1 人：同一天排两个会提示', () => {

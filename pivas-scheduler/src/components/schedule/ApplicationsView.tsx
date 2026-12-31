@@ -53,7 +53,7 @@ export function ApplicationsView({ data }: { data: AppData }) {
 
   const register = () => {
     if (!person || duplicate || !chosen) return;
-    addApplication(person.id, date, note.trim() || chosen.text, chosen.ref ?? undefined);
+    addApplication(person.id, date, note.trim() || chosen.text, chosen.ref ?? undefined, chosen.comp);
     setName('');
     resetChoice();
   };
@@ -212,7 +212,7 @@ export function ApplicationsView({ data }: { data: AppData }) {
                     personId={a.personId}
                     date={a.date}
                     exclude={a.status === 'pending' ? { applicationId: a.id } : { cell: cellKey(a.personId, a.date) }}
-                    selected={{ ref: a.leave ?? null, text: a.note, label: '' }}
+                    selected={{ ref: a.leave ?? null, text: a.note, label: '', comp: a.comp }}
                     onPick={(o) => {
                       setApplicationLeave(a.id, o);
                       setEditing(null);

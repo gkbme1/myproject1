@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { SaveIndicator } from '../components/SaveIndicator';
+import { LongLeaveForm, leaveDays } from '../components/LongLeaveForm';
+import { roundDates } from '../domain/dates';
 import { getRound, newId } from '../domain/schedule';
-import type { AppData, Person, PersonStatus, ShiftId } from '../domain/types';
+import type { AppData, LongLeave, Person, PersonStatus, ShiftId } from '../domain/types';
 import { levelLabel } from '../domain/types';
 import { useAppStore } from '../store/appStore';
 
 const STATUS_NAMES: Record<PersonStatus, string> = {
   active: '在岗',
   noRotate: '锁行',
-  frozen: '冻结',
+  frozen: '长假',
 };
 const STATUS_BADGE: Record<PersonStatus, string> = {
   active: 'ok',
@@ -19,7 +21,7 @@ const STATUS_BADGE: Record<PersonStatus, string> = {
 const STATUS_LONG: Record<PersonStatus, string> = {
   active: '在岗，正常轮班和联动',
   noRotate: '在岗，锁行（生成下一轮时留在原行），但参与联动换班',
-  frozen: '冻结 / 长假（暂时不排，如休产假，排班表里隐藏）',
+  frozen: '冻结 / 长假（产假、病假等，要填起止日期）',
 };
 
 export function PeoplePage({ data }: { data: AppData }) {
@@ -29,6 +31,8 @@ export function PeoplePage({ data }: { data: AppData }) {
   const removePersonFromRound = useAppStore((s) => s.removePersonFromRound);
   const deletePerson = useAppStore((s) => s.deletePerson);
   const setRoundPersonOrder = useAppStore((s) => s.setRoundPersonOrder);
+  const removeLongLeave = useAppStore((s) => s.removeLongLeave);
+  const [leaveForm, setLeaveForm] = useState<{ person: Person; record: LongLeave | null } | null>(null);
   const round = getRound(data);
   const roundIds = round.personIds ?? [...data.people].sort((a, b) => a.order - b.order).map((p) => p.id);
 
@@ -50,6 +54,24 @@ export function PeoplePage({ data }: { data: AppData }) {
     const timer = setTimeout(() => setNotice(''), 8000);
     return () => clearTimeout(timer);
   }, [notice]);
+
+  // 还没结束（相对本轮第一天）的长假登记
+  const dates = roundDates(round.startDate, round.days);
+  const leavesOf = (id: string) => (data.longLeaves ?? []).filter((l) => l.personId === id).sort((a, b) => a.startDate.localeCompare(b.startDate));
+  const currentLeave = (id: string) => leavesOf(id).find((l) => l.startDate <= dates[dates.length - 1] && l.endDate >= dates[0]);
+  const badges = (p: Person) => {
+    const l = currentLeave(p.id);
+    return (
+      <>
+        {!(l && p.status === 'active') && <span className={'badge ' + STATUS_BADGE[p.status]}>{STATUS_NAMES[p.status]}</span>}
+        {l && (
+          <span className="badge gray" title={`${l.type} ${l.startDate} ~ ${l.endDate}`}>
+            {l.type}
+          </span>
+        )}
+      </>
+    );
+  };
 
   const levels = [...data.levels].sort((a, b) => a.order - b.order);
   const shifts = [...data.shifts].filter((s) => s.category !== 'off' && s.category !== 'leave' && !s.deleted).sort((a, b) => a.order - b.order);
@@ -180,7 +202,7 @@ export function PeoplePage({ data }: { data: AppData }) {
         {p.name}
       </button>
       <span>
-        <span className={'badge ' + STATUS_BADGE[p.status]}>{STATUS_NAMES[p.status]}</span>
+        {badges(p)}
       </span>
       <span className="muted">{ruleText(p)}</span>
       <span className="menu-row" style={{ gap: 2, flexWrap: 'nowrap', padding: 0 }}>
@@ -266,7 +288,7 @@ export function PeoplePage({ data }: { data: AppData }) {
           <section className="card" style={{ flex: '2 1 320px', padding: 18, display: 'flex', flexDirection: 'column', gap: 14, position: 'sticky', top: 0 }}>
             <div className="menu-row">
               <h2 style={{ margin: 0, fontSize: 16 }}>{selected.name}</h2>
-              <span className={'badge ' + STATUS_BADGE[selected.status]}>{STATUS_NAMES[selected.status]}</span>
+              {badges(selected)}
             </div>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <span className="muted">姓名</span>
@@ -288,14 +310,61 @@ export function PeoplePage({ data }: { data: AppData }) {
               </legend>
               {(Object.keys(STATUS_NAMES) as PersonStatus[]).map((st) => (
                 <label key={st} className="menu-row" style={{ fontSize: 13 }}>
-                  <input type="radio" name="status" checked={selected.status === st} onChange={() => updatePerson(selected.id, { status: st })} />
+                  <input
+                    type="radio"
+                    name="status"
+                    checked={currentLeave(selected.id) ? st === 'frozen' : selected.status === st}
+                    onChange={() => {
+                      const l = currentLeave(selected.id);
+                      if (st === 'frozen') setLeaveForm({ person: selected, record: null });
+                      else if (!l) updatePerson(selected.id, { status: st });
+                      else if (window.confirm(`${selected.name} 本轮登记了${l.type}（${l.startDate} ~ ${l.endDate}）。\n\n取消这条长假，改成“${STATUS_NAMES[st]}”？还没分出去的班和原来的休、调休会恢复显示；已经分给别人的班不会自动拿回来。`)) {
+                        removeLongLeave(l.id);
+                        updatePerson(selected.id, { status: st });
+                      }
+                    }}
+                  />
                   {STATUS_LONG[st]}
                 </label>
               ))}
             </fieldset>
             {selected.status === 'frozen' && (
-              <div className="menu-note">排班表里不再显示 {selected.name}；他本轮剩下的班，在排班页上方点“分配给调休的人”一键分出去。</div>
+              <div className="menu-note" style={{ color: 'var(--warn)', background: '#fff7ed' }}>
+                以前冻结时没填日期，现在按一直不排班处理。
+                <button className="menu-link" style={{ padding: '0 4px', color: 'var(--primary)' }} onClick={() => setLeaveForm({ person: selected, record: null })}>
+                  补填起止日期
+                </button>
+              </div>
             )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div className="menu-row">
+                <span className="muted">长假登记</span>
+                <div className="spacer" />
+                <button className="btn" style={{ height: 26 }} onClick={() => setLeaveForm({ person: selected, record: null })}>
+                  ＋ 登记长假
+                </button>
+              </div>
+              {leavesOf(selected.id).length === 0 && <span className="muted">没有</span>}
+              {leavesOf(selected.id).map((l) => (
+                <div key={l.id} className="menu-row" style={{ fontSize: 13, gap: 6 }}>
+                  <span className="badge gray">{l.type}</span>
+                  <span>
+                    {l.startDate} ~ {l.endDate}（{leaveDays(l)} 天{l.offsets.length > 0 ? `，抵 ${l.offsets.length} 天假` : ''}）{l.note}
+                  </span>
+                  <div className="spacer" />
+                  <button className="menu-link" style={{ padding: 0, color: 'var(--primary)' }} onClick={() => setLeaveForm({ person: selected, record: l })}>
+                    修改
+                  </button>
+                  <button
+                    className="menu-link danger"
+                    style={{ padding: 0 }}
+                    onClick={() => window.confirm(`删除这条${l.type}（${l.startDate} ~ ${l.endDate}）？\n\n原来的休、调休会恢复显示；已经分给别人的班不会自动拿回来。`) && removeLongLeave(l.id)}
+                  >
+                    删除
+                  </button>
+                </div>
+              ))}
+            </div>
             {shiftPicker('只允许上这些班（不选 = 按级别权限）', selected.onlyShifts, (v) => updatePerson(selected.id, { onlyShifts: v }))}
             {shiftPicker('禁止上这些班', selected.bannedShifts, (v) => updatePerson(selected.id, { bannedShifts: v }))}
             <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -335,6 +404,18 @@ export function PeoplePage({ data }: { data: AppData }) {
           </section>
         )}
       </div>
+      {leaveForm && (
+        <LongLeaveForm
+          data={data}
+          person={leaveForm.person}
+          record={leaveForm.record}
+          onClose={() => setLeaveForm(null)}
+          onSaved={(l) => {
+            setLeaveForm(null);
+            setNotice(`已保存：${leaveForm.person.name} ${l.type} ${l.startDate} ~ ${l.endDate}。原来排的班到排班页上方点“分配”分给别人`);
+          }}
+        />
+      )}
     </>
   );
 }

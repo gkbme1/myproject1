@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs';
 import { formatDateTime, parseDate, roundDates, shortDate } from '../domain/dates';
 import { headerCount } from '../domain/dayStats';
+import { isHiddenIn } from '../domain/longLeaveDates';
 import { computeBalances } from '../domain/leave';
 import { buildRuleContext } from '../domain/rulesEngine';
 import { cellLastRole, currentCells, describeCell, getRound, roundChanges } from '../domain/schedule';
@@ -63,7 +64,7 @@ export async function buildScheduleWorkbook(data: AppData, options: ExportOption
   const peopleById = new Map(data.people.map((p) => [p.id, p]));
   const people: Person[] = (round.personIds ?? [...data.people].sort((a, b) => a.order - b.order).map((p) => p.id))
     .map((id) => peopleById.get(id))
-    .filter((p): p is Person => !!p && p.status !== 'frozen'); // 冻结（长假）的人不出现在排班表里
+    .filter((p): p is Person => !!p && !isHiddenIn(data, p, dates)); // 整轮都在休长假的人不出现在排班表里
 
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('排班表', {
@@ -93,7 +94,7 @@ export async function buildScheduleWorkbook(data: AppData, options: ExportOption
     ws.addRow([
       person.name,
       ...dates.map((d) => describeCell(cells[cellKey(person.id, d)] ?? null, shiftsById)),
-      ...(b ? [person.name, b.statutoryLeft - b.owed, b.annualLeft] : []),
+      ...(b ? [person.name, b.statutoryLeft + b.carriedStatutory - b.owed, b.annualLeft + b.carried - b.carriedStatutory] : []),
     ]);
   }
 

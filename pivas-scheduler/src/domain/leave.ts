@@ -1,6 +1,6 @@
 import { addDays, formatDate, parseDate } from './dates';
 import { currentCells } from './schedule';
-import type { AppData, CellChange, CellValue, DateStr, LeaveConfig, LeaveRef, LeaveType, LeaveYear, PersonId, ShiftType } from './types';
+import type { AppData, CellChange, CellValue, CompInfo, DateStr, LeaveConfig, LeaveRef, LeaveType, LeaveYear, PersonId, ShiftType } from './types';
 import { cellKey } from './types';
 
 // 假期统计与联动。
@@ -84,8 +84,13 @@ function carryYear(prev: LeaveYear, year: number): LeaveYear {
     const [y, ...md] = t.date.split('-');
     return { ...t, id: `${year}:${key}`, date: same ? same.date : [Number(y) + diff, ...md].join('-') };
   });
-  return { ...def, annualDays: prev.annualDays, types: types.sort((a, b) => a.date.localeCompare(b.date)) };
+  return { ...def, annualDays: prev.annualDays, annualReset: prev.annualReset, statutoryReset: prev.statutoryReset, types: types.sort((a, b) => a.date.localeCompare(b.date)) };
 }
+
+// 年休假、法定假分别到哪天为止能用（不含这一天）；不重置的一直能用
+const NEVER = '9999-12-31';
+export const annualEnd = (y: LeaveYear): DateStr => (y.annualReset === false ? NEVER : y.resetDate);
+export const statutoryEnd = (y: LeaveYear): DateStr => (y.statutoryReset ? y.statutoryResetDate ?? y.resetDate : NEVER);
 
 // 假期设置：用户存过的年度照用，排班涉及到但还没有的年度自动补上
 export function getLeaveConfig(data: AppData): LeaveConfig {
@@ -93,6 +98,7 @@ export function getLeaveConfig(data: AppData): LeaveConfig {
   const years = [...(saved?.years ?? [])];
   const has = new Set(years.map((y) => Number(y.id)));
   const starts = data.rounds.map((r) => r.startDate).sort();
+  const auto = new Set<string>(); // 开始用软件之前的年度
   if (starts.length > 0) {
     const firstYear = Number(starts[0].slice(0, 4));
     const last = data.rounds.reduce((m, r) => (r.startDate > m ? addDays(r.startDate, r.days * 2) : m), starts[0]);
@@ -100,7 +106,9 @@ export function getLeaveConfig(data: AppData): LeaveConfig {
     for (let y = from; y <= Number(last.slice(0, 4)) + 1; y++) {
       if (has.has(y)) continue;
       const prev = years.filter((x) => Number(x.id) < y).sort((a, b) => Number(b.id) - Number(a.id))[0];
-      years.push(prev ? carryYear(prev, y) : defaultLeaveYear(y));
+      // 开始用软件之前的那一年没有记录，法定假照旧到元宵节为止，不能算成一直没休
+      if (y < firstYear) auto.add(String(y));
+      years.push(prev && !auto.has(prev.id) ? carryYear(prev, y) : { ...defaultLeaveYear(y), ...(y < firstYear ? { statutoryReset: true } : {}) });
     }
   }
   return {
@@ -127,12 +135,14 @@ export interface LeaveUse {
   date: DateStr;
   text: string;
   roundIndex: number | null; // null = 还没处理的申请，先占用
+  longLeaveId?: string; // 长假抵用的
   applicationId?: string;
 }
 
 export interface UseExclusion {
   cell?: string; // 正在修改的格子：它占用的假期会空出来
   applicationId?: string;
+  longLeaveId?: string;
 }
 
 export function leaveOf(value: CellValue | undefined): LeaveRef | null {
@@ -156,6 +166,38 @@ export function leaveUses(data: AppData, exclude: UseExclusion = {}): LeaveUse[]
     if (a.status !== 'pending' || !a.leave || a.id === exclude.applicationId) continue;
     out.push({ ref: a.leave, userId: a.personId, date: a.date, text: a.note, roundIndex: null, applicationId: a.id });
   }
+  for (const l of data.longLeaves ?? []) {
+    if (l.id === exclude.longLeaveId) continue;
+    for (const ref of l.offsets) out.push({ ref, userId: l.personId, date: l.startDate, text: `${l.type}抵用`, roundIndex: null, longLeaveId: l.id });
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+// 补休明细：不扣假的补休类格子，谁休的、用谁的、什么事由
+export interface CompUse {
+  userId: PersonId;
+  ownerId: PersonId | null; // 用了哪位同事的补休；自己的为 null
+  date: DateStr;
+  text: string;
+  detail: string;
+  roundIndex: number;
+}
+
+export function compUses(data: AppData): CompUse[] {
+  const plain = new Set(plainLeaveOptions(data).map((o) => norm(o.text)));
+  const names = new Map(data.shifts.map((s) => [s.id, s.name]));
+  const out: CompUse[] = [];
+  for (const round of data.rounds) {
+    const inRound = round.personIds ? new Set(round.personIds) : null;
+    for (const [key, v] of Object.entries(currentCells(data, round.id))) {
+      if (!v || !('shiftId' in v) || v.leave) continue;
+      const text = v.text || names.get(v.shiftId) || '';
+      if (!v.comp && !plain.has(norm(text))) continue;
+      const [userId, date] = key.split('|');
+      if (inRound && !inRound.has(userId)) continue;
+      out.push({ userId, ownerId: v.comp?.ownerId ?? null, date, text, detail: v.comp?.detail ?? '', roundIndex: round.index });
+    }
+  }
   return out.sort((a, b) => a.date.localeCompare(b.date));
 }
 
@@ -165,6 +207,7 @@ export interface LeaveOption {
   ref: LeaveRef | null; // null = 不扣假（如补休）
   text: string; // 写进格子的文字
   label: string; // 选项上显示的文字
+  comp?: CompInfo; // 补休明细
 }
 
 export class LeaveBook {
@@ -188,29 +231,26 @@ export class LeaveBook {
     return quotaOf(this.data, year, personId, typeId) - (this.used.get(`${personId}|${typeId}`) ?? 0);
   }
 
-  private yearsOn(date: DateStr): LeaveYear[] {
-    return this.config.years.filter((y) => y.startDate <= date && date < y.resetDate);
-  }
 
   // 这一天之前已经到了、还没用完的假：法定假按日期从早到晚，然后是年休假
   available(ownerId: PersonId, date: DateStr, userId: PersonId = ownerId): LeaveOption[] {
     const own = ownerId === userId;
     const suffix = own ? '' : (this.data.people.find((p) => p.id === ownerId)?.name ?? '').slice(-1);
     const mode = own ? 'own' : 'colleague';
-    const years = this.yearsOn(date);
+    const years = this.config.years.filter((y) => y.startDate <= date);
+    const annual = years.filter((y) => date < annualEnd(y) && this.left(y, ownerId, annualTypeId(y.id)) > 0);
     const statutory = years
+      .filter((y) => date < statutoryEnd(y))
       .flatMap((y) => y.types.filter((t) => t.date < date && this.left(y, ownerId, t.id) > 0).map((t) => ({ y, t })))
       .sort((a, b) => a.t.date.localeCompare(b.t.date));
-    const many = years.length > 1;
+    const many = new Set([...statutory.map((x) => x.y.id), ...annual.map((y) => y.id)]).size > 1;
     return [
       ...statutory.map(({ y, t }) => ({
         ref: { ownerId, typeId: t.id, mode } as LeaveRef,
         text: own ? t.text : t.borrowText + suffix,
         label: (own ? t.text : t.name) + (many ? `（${y.id}）` : ''),
       })),
-      ...years
-        .filter((y) => this.left(y, ownerId, annualTypeId(y.id)) > 0)
-        .map((y) => ({
+      ...annual.map((y) => ({
           ref: { ownerId, typeId: annualTypeId(y.id), mode } as LeaveRef,
           text: own ? this.config.annualText : this.config.annualBorrowText + suffix,
           label: `${own ? this.config.annualText : '年休假'}（${many ? y.id + ' ' : ''}年假剩 ${this.left(y, ownerId, annualTypeId(y.id))}）`,
@@ -223,16 +263,14 @@ export class LeaveBook {
     return this.available(personId, date)[0] ?? null;
   }
 
-  // 向系统借：预支自己以后的法定假（到日子就还上了），或者直接欠医院 1 天
+  // 向系统借：预支自己以后的法定假（到日子就还上了，还没到的全部列出来），或者直接欠医院 1 天
   system(personId: PersonId, date: DateStr): LeaveOption[] {
     const prefix = this.config.systemPrefix;
     const future = this.config.years
       .flatMap((y) => y.types.filter((t) => t.date >= date && this.left(y, personId, t.id) > 0))
       .sort((a, b) => a.date.localeCompare(b.date))
-      .slice(0, 3)
       .map((t) => ({ ref: { ownerId: personId, typeId: t.id, mode: 'system' } as LeaveRef, text: prefix + t.name, label: `预支 ${t.name}（${t.date}）` }));
-    const year = this.yearsOn(date)[0];
-    if (!year) return future;
+    const year = leaveYearOn(this.config, date);
     return [...future, { ref: { ownerId: personId, typeId: debtTypeId(year.id), mode: 'system' }, text: prefix + '休', label: '欠医院 1 天' }];
   }
 
@@ -248,12 +286,13 @@ export class LeaveBook {
 const norm = (s: string) => s.replace(/\s+/g, '');
 const baseName = (s: string) => norm(s).replace(/\d+$/, '');
 
-export function leaveCell(data: AppData, option: Pick<LeaveOption, 'ref' | 'text'>): { shiftId: string; text?: string; leave?: LeaveRef } {
+export function leaveCell(data: AppData, option: Pick<LeaveOption, 'ref' | 'text' | 'comp'>): { shiftId: string; text?: string; leave?: LeaveRef; comp?: CompInfo } {
   const leaves = data.shifts.filter((s) => s.category === 'leave' && !s.deleted);
   const text = option.text.trim();
   const named = leaves.find((s) => norm(s.name) === norm(text));
-  const shift = named ?? leaves.find((s) => s.name === '调休') ?? leaves[0] ?? data.shifts.find((s) => s.category === 'leave');
-  return { shiftId: shift?.id ?? '', ...(named || !text ? {} : { text }), ...(option.ref ? { leave: option.ref } : {}) };
+  const byComp = option.comp ? leaves.find((s) => norm(text).startsWith(norm(s.name))) ?? leaves.find((s) => s.name === '补休') : undefined;
+  const shift = named ?? byComp ?? leaves.find((s) => s.name === '调休') ?? leaves[0] ?? data.shifts.find((s) => s.category === 'leave');
+  return { shiftId: shift?.id ?? '', ...(named || !text ? {} : { text }), ...(option.ref ? { leave: option.ref } : {}), ...(option.comp ? { comp: option.comp } : {}) };
 }
 
 // 班次页里自己加的、和法定假 / 年休假都对不上的调休类班次（如 补休）：可以选，但不扣假
@@ -263,6 +302,23 @@ export function plainLeaveOptions(data: AppData, config: LeaveConfig = getLeaveC
     .filter((s: ShiftType) => s.category === 'leave' && !s.deleted && !known.has(norm(s.name)))
     .sort((a, b) => a.order - b.order)
     .map((s) => ({ ref: null, text: s.name, label: `${s.name}（不扣假）` }));
+}
+
+// 用同事的补休：格子写“补休＋名字最后一个字”；明细（婚假、丧假…）只登记，不扣假
+export function compOption(data: AppData, ownerId: PersonId | '', detail: string): LeaveOption {
+  const owner = ownerId ? data.people.find((p) => p.id === ownerId) : undefined;
+  const d = detail.trim();
+  const comp: CompInfo = { ...(owner ? { ownerId: owner.id } : {}), ...(d ? { detail: d } : {}) };
+  const text = '补休' + (owner ? owner.name.slice(-1) : '');
+  return { ref: null, text, label: text, ...(owner || d ? { comp } : {}) };
+}
+
+// “补休雯”→ 名字以“雯”结尾的同事的补休；对不上或有几个人时返回 null，要手工选
+export function matchCompText(data: AppData, text: string, personId: PersonId): CompInfo | null {
+  const t = norm(text);
+  if (!t.startsWith('补休') || t.length !== 3) return null;
+  const owners = data.people.filter((p) => p.id !== personId && p.name.endsWith(t.slice(-1)));
+  return owners.length === 1 ? { ownerId: owners[0].id } : null;
 }
 
 // 按文字找对应的假：“补国庆”→ 自己最早的国庆假；“补国斓”→ 借名字里带“斓”的同事；“调休”→ 年休假
@@ -329,11 +385,16 @@ export function planLinkLeaves(data: AppData, roundId: string = data.currentRoun
   for (const p of people) {
     for (const date of dates) {
       const v = cells[cellKey(p.id, date)] ?? null;
-      if (!v || !('shiftId' in v) || v.leave) continue;
+      if (!v || !('shiftId' in v) || v.leave || v.comp) continue;
       const shift = shifts.get(v.shiftId);
       if (shift?.category !== 'leave') continue;
       const text = v.text || shift.name;
       if (plain.has(norm(text))) continue;
+      const comp = matchCompText(data, text, p.id);
+      if (comp) {
+        out.changes.push({ personId: p.id, date, from: v, to: { ...v, comp }, role: 'manual' });
+        continue;
+      }
       const option = matchLeaveText(book, text, p.id, date);
       if (!option) {
         out.left.push({ personId: p.id, date });
@@ -342,6 +403,19 @@ export function planLinkLeaves(data: AppData, roundId: string = data.currentRoun
       book.take(option.ref!);
       out.changes.push({ personId: p.id, date, from: v, to: { ...v, leave: option.ref! }, role: 'manual' });
     }
+  }
+  return out;
+}
+
+// 还没对上是哪天假、也没登记补休明细的调休类格子（补记扣假以后剩下的，就是没对上的）
+export function unlinkedLeaves(data: AppData, cells: Record<string, CellValue>): Set<string> {
+  const plain = new Set(plainLeaveOptions(data).map((o) => norm(o.text)));
+  const shifts = new Map(data.shifts.map((s) => [s.id, s]));
+  const out = new Set<string>();
+  for (const [key, v] of Object.entries(cells)) {
+    if (!v || !('shiftId' in v) || v.leave || v.comp) continue;
+    const shift = shifts.get(v.shiftId);
+    if (shift?.category === 'leave' && !plain.has(norm(v.text || shift.name))) out.add(key);
   }
   return out;
 }
@@ -359,7 +433,9 @@ export interface LeaveBalance {
   lent: number; // 借给同事的（已包含在上面的已扣里）
   borrowed: number; // 向同事借的（扣在同事名下）
   owed: number; // 向系统借、到截止日还没还上的
-  total: number; // 法定剩余 + 年假剩余 − 欠系统
+  carried: number; // 往年没休完、不重置，现在还能用的（法定假 + 年休假）
+  carriedStatutory: number;
+  total: number; // 法定剩余 + 年假剩余 + 往年结转 − 欠系统
   uses: LeaveUse[]; // 扣在这个人名下的明细
   borrowedUses: LeaveUse[];
 }
@@ -368,11 +444,32 @@ export function leaveYearOn(config: LeaveConfig, date: DateStr): LeaveYear {
   return config.years.find((y) => y.startDate <= date && date < y.resetDate) ?? config.years[config.years.length - 1];
 }
 
-// 某一年度截止到 asOf 的剩余假期
+// 某一年度截止到 asOf 的剩余假期；往年没休完又不重置的，另外列在 carried 里
 export function computeBalances(data: AppData, asOf: DateStr, yearId?: string): Map<PersonId, LeaveBalance> {
   const config = getLeaveConfig(data);
   const year = config.years.find((y) => y.id === yearId) ?? leaveYearOn(config, asOf);
-  const uses = leaveUses(data).filter((u) => yearIdOf(u.ref.typeId) === year.id);
+  const all = leaveUses(data);
+  const result = yearBalances(data, asOf, year, all);
+  for (const y of config.years) {
+    if (y.startDate >= year.startDate) continue;
+    const statutory = asOf < statutoryEnd(y);
+    const annual = asOf < annualEnd(y) && asOf >= y.resetDate;
+    if (!statutory && !annual) continue;
+    for (const [pid, b] of yearBalances(data, asOf, y, all)) {
+      const sum = result.get(pid)!;
+      const s = statutory ? b.statutoryLeft : 0;
+      const a = annual ? b.annualLeft : 0;
+      sum.carriedStatutory += s;
+      sum.carried += s + a;
+      if (statutory) sum.owed += b.owed;
+      sum.total += s + a - (statutory ? b.owed : 0);
+    }
+  }
+  return result;
+}
+
+function yearBalances(data: AppData, asOf: DateStr, year: LeaveYear, all: LeaveUse[]): Map<PersonId, LeaveBalance> {
+  const uses = all.filter((u) => yearIdOf(u.ref.typeId) === year.id);
   const released = new Set(year.types.filter((t) => t.date < asOf).map((t) => t.id));
   const annual = annualTypeId(year.id);
   const result = new Map<PersonId, LeaveBalance>();
@@ -399,12 +496,20 @@ export function computeBalances(data: AppData, asOf: DateStr, yearId?: string): 
       lent: mine.filter((u) => u.ref.mode === 'colleague').length,
       borrowed: borrowedUses.length,
       owed,
+      carried: 0,
+      carriedStatutory: 0,
       total: statutoryLeft + annualTotal - annualUsed - owed,
       uses: mine,
       borrowedUses,
     });
   }
   return result;
+}
+
+// “用陈斓的补休，婚假”这类说明
+export function describeComp(data: AppData, comp: CompInfo): string {
+  const owner = comp.ownerId ? `用 ${data.people.find((p) => p.id === comp.ownerId)?.name ?? '?'} 的补休` : '补休';
+  return `${owner}${comp.detail ? `（${comp.detail}）` : ''}，不扣法定假和年假`;
 }
 
 // “扣陈斓的国庆1”这类说明

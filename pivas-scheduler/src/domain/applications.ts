@@ -5,7 +5,8 @@ import { LeaveBook, leaveCell, matchLeaveText, plainLeaveOptions } from './leave
 import { buildRuleContext } from './rulesEngine';
 import { makeChangeSet, newId } from './schedule';
 import { sortedRounds } from './rounds';
-import type { AppData, DateStr, LeaveApplication, LeaveRef, PersonId } from './types';
+import { longLeaveOn } from './longLeaveDates';
+import type { AppData, CompInfo, DateStr, LeaveApplication, LeaveRef, PersonId } from './types';
 import { cellKey } from './types';
 
 // 下一轮调休申请表：先登记，生成下一轮时按登记时间先后逐条自动安排。
@@ -20,8 +21,8 @@ export function nextRoundDates(data: AppData): DateStr[] {
   return roundDates(addDays(last.startDate, last.days), last.days);
 }
 
-export function newApplication(personId: PersonId, date: DateStr, note: string, leave?: LeaveRef): LeaveApplication {
-  return { id: newId('a'), personId, date, registeredAt: new Date().toISOString(), note, status: 'pending', ...(leave ? { leave } : {}) };
+export function newApplication(personId: PersonId, date: DateStr, note: string, leave?: LeaveRef, comp?: CompInfo): LeaveApplication {
+  return { id: newId('a'), personId, date, registeredAt: new Date().toISOString(), note, status: 'pending', ...(leave ? { leave } : {}), ...(comp ? { comp } : {}) };
 }
 
 export interface ProcessResult {
@@ -60,6 +61,10 @@ export function processApplications(data: AppData, roundId: string): ProcessResu
       reject(app, '这个人已冻结，暂时不排班');
       continue;
     }
+    if (longLeaveOn(cur, app.personId, app.date)) {
+      reject(app, '这一天已经在休长假');
+      continue;
+    }
     // 扣哪一种假：登记时选好的；没选的（老数据、只写了备注）按备注对，对不上就按默认顺序
     const note = app.note.trim();
     const book = new LeaveBook(cur, { applicationId: app.id });
@@ -68,12 +73,12 @@ export function processApplications(data: AppData, roundId: string): ProcessResu
       continue;
     }
     const plain = plainLeaveOptions(cur).some((o) => o.text === note);
-    const option = app.leave || plain ? { ref: app.leave ?? null, text: note } : matchLeaveText(book, note, app.personId, app.date) ?? book.next(app.personId, app.date);
+    const option = app.leave || plain || app.comp ? { ref: app.leave ?? null, text: note || '补休', comp: app.comp } : matchLeaveText(book, note, app.personId, app.date) ?? book.next(app.personId, app.date);
     if (!option) {
       reject(app, '没有剩余假期，请登记借休');
       continue;
     }
-    const requesterTo = leaveCell(cur, { ref: option.ref, text: note || option.text });
+    const requesterTo = leaveCell(cur, { ref: option.ref, text: note || option.text, comp: app.comp });
     const leaveShiftId = requesterTo.shiftId;
 
     const ctx = buildRuleContext(cur, undefined, roundId);

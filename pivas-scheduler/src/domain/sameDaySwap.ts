@@ -1,7 +1,7 @@
 import { isFixedCell } from './cellLock';
 import { canPersonWork } from './rules';
 import type { RuleContext } from './rulesEngine';
-import { checkChanges, getRules, headcountLimits, isWork, limitOn } from './rulesEngine';
+import { checkChanges, getRules, headcountLimits, isWork, limitOn, listed, ruleNamer } from './rulesEngine';
 import type { CellChange, DateStr, Person, ShiftType } from './types';
 import { cellKey } from './types';
 
@@ -27,16 +27,21 @@ const norm = (name: string) => name.replace(/\s+/g, '');
 
 // 这个班当天最多几个人（每天人数规则里最严的那条，周末按周末的范围）；没有人数规则时为 Infinity
 export function dailyMax(ctx: RuleContext, shift: ShiftType, date: DateStr): number {
-  return headcountLimits(getRules(ctx.data))
-    .filter((l) => norm(l.shift) === norm(shift.name))
+  const rules = getRules(ctx.data);
+  const namer = ruleNamer(rules);
+  return headcountLimits(rules)
+    .filter((l) => listed([norm(l.shift)], shift, namer))
     .reduce((m, l) => Math.min(m, limitOn(l, date).max), Infinity);
 }
 
 export function holdersOn(ctx: RuleContext, date: DateStr, shift: ShiftType, exceptId?: string): Person[] {
+  // Z菌、Z破 视为 Z：当天有人上 Z破，就算 Z 已经有人
+  const namer = ruleNamer(getRules(ctx.data));
   return ctx.people.filter((p) => {
-    if (p.id === exceptId) return false;
+    if (p.id === exceptId || ctx.onLeave.has(cellKey(p.id, date))) return false;
     const v = ctx.cells[cellKey(p.id, date)];
-    return !!v && 'shiftId' in v && v.shiftId === shift.id;
+    const s = v && 'shiftId' in v ? ctx.shiftsById.get(v.shiftId) : null;
+    return !!s && namer(s) === namer(shift);
   });
 }
 

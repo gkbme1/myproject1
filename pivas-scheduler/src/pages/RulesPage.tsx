@@ -154,11 +154,25 @@ export function RulesPage({ data }: { data: AppData }) {
             </label>
           </>
         );
+      case 'roundEachLimit':
+        return (
+          <>
+            {list(rule, 'shifts', '班次')}
+            {num(rule, 'max', '每种每轮最多')}
+          </>
+        );
+      case 'shiftAlias':
+        return (
+          <>
+            {list(rule, 'shifts', '班次')}
+            {text(rule, 'shift', '视为')}
+          </>
+        );
       case 'roundGroupLimit':
         return (
           <>
             {list(rule, 'shifts', '班次')}
-            {num(rule, 'max', '每轮最多')}
+            {num(rule, 'max', '合计每轮最多')}
           </>
         );
       case 'dailyHeadcount':
@@ -220,7 +234,7 @@ export function RulesPage({ data }: { data: AppData }) {
               <span style={{ fontSize: 13, fontWeight: 500 }}>{describeRule(rule)}</span>
               <span>
                 {BEHAVIOR_RULE_TYPES.includes(rule.type) ? (
-                  <span className="muted" style={{ fontSize: 12 }}>调休联动时生效</span>
+                  <span className="muted" style={{ fontSize: 12 }}>{rule.type === 'shiftAlias' ? '所有规则都按这个算' : '调休联动时生效'}</span>
                 ) : (
                   <select
                     className="input"

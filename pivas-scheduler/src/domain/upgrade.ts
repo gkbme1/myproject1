@@ -1,5 +1,5 @@
 import { DATA_REVISION } from './revision';
-import { ONE_PER_DAY_SHIFTS, upgradeRules } from './rulesEngine';
+import { ONE_PER_DAY_SHIFTS, splitShiftNames, upgradeRules, WEEKEND_OFF_SHIFTS } from './rulesEngine';
 import { newId } from './schedule';
 import type { AppData, ShiftType } from './types';
 
@@ -74,6 +74,20 @@ function upgradeTo4(data: AppData): AppData {
   };
 }
 
+// 第 5 版（2026-12-29 客户反馈）：连续上班上限 4 → 5 天；周六、周日不上的班次加上 4-4、Z
+// （3-6、3-8 合并成“各最多 1 个”、Z菌 / Z破 视为 Z 见 rulesEngine 的 upgradeRules）
+function upgradeTo5(data: AppData): AppData {
+  if (!data.rules) return data;
+  return {
+    ...data,
+    rules: data.rules.map((r) => {
+      if (r.type === 'maxConsecutiveWork' && r.id === 'consecutive' && r.days === 4) return { ...r, days: 5 };
+      if (r.type === 'noShiftOnWeekday' && r.id === 'noWeekend3-2') return { ...r, shift: Array.from(new Set([...splitShiftNames(r.shift), ...WEEKEND_OFF_SHIFTS])).join('、') };
+      return r;
+    }),
+  };
+}
+
 export function upgradeData(data: AppData): AppData {
   const from = data.revision ?? 1;
   if (from >= DATA_REVISION) return data;
@@ -81,6 +95,7 @@ export function upgradeData(data: AppData): AppData {
   if (from < 2) next = upgradeTo2(next);
   if (from < 3) next = upgradeTo3(next);
   if (from < 4) next = upgradeTo4(next);
+  if (from < 5) next = upgradeTo5(next);
   return {
     ...next,
     revision: DATA_REVISION,

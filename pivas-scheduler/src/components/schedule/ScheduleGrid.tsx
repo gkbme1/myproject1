@@ -4,7 +4,7 @@ import { isWeekend, shortDate, weekdayName } from '../../domain/dates';
 import { findLeavePlans, findReturnOptions } from '../../domain/plans';
 import { checkLeaveRequest } from '../../domain/cellLock';
 import { dayStats } from '../../domain/dayStats';
-import { computeBalances, leaveCell, planFillBlanks, planLinkLeaves } from '../../domain/leave';
+import { computeBalances, describeComp, leaveCell, planFillBlanks, planLinkLeaves, unlinkedLeaves } from '../../domain/leave';
 import type { LeaveOption } from '../../domain/leave';
 import { violationText } from '../../domain/rulesEngine';
 import { describeCell, lastAppliedIndex } from '../../domain/schedule';
@@ -18,7 +18,8 @@ import { PlanPanel } from './PlanPanel';
 import { LongLeaveDialog } from './LongLeaveDialog';
 import { BatchDeleteDialog } from './BatchDeleteDialog';
 import { planReturnLetters } from '../../domain/returnLetters';
-import { pendingLongLeaveShifts } from '../../domain/longLeave';
+import { longLeavePending } from '../../domain/longLeave';
+import { longLeaveCell, longLeaveOn } from '../../domain/longLeaveDates';
 import type { ScheduleView } from './useScheduleView';
 
 interface OpenCell {
@@ -37,9 +38,18 @@ interface LeaveSession {
   returnChoice: number | 'pending'; // 需还班时：选第几个还班日期，或者先记为待还班
 }
 
-export function ScheduleGrid({ data, view, showTools }: { data: AppData; view: ScheduleView; showTools: boolean }) {
+interface GridProps {
+  data: AppData;
+  view: ScheduleView;
+  showTools: boolean;
+  showViolations: boolean;
+  onCloseViolations(): void;
+}
+
+export function ScheduleGrid({ data, view, showTools, showViolations, onCloseViolations }: GridProps) {
   const commitChange = useAppStore((s) => s.commitChange);
   const undo = useAppStore((s) => s.undo);
+  const setLinkChecked = useAppStore((s) => s.setLinkChecked);
   const openCellHistory = useAppStore((s) => s.openCellHistory);
 
   const [levelFilter, setLevelFilter] = useState<LevelId | 'all'>('all');
@@ -48,7 +58,6 @@ export function ScheduleGrid({ data, view, showTools }: { data: AppData; view: S
   const [openCell, setOpenCell] = useState<OpenCell | null>(null);
   const [leave, setLeave] = useState<LeaveSession | null>(null);
   const [toast, setToast] = useState('');
-  const [showViolations, setShowViolations] = useState(false);
   const [focusKey, setFocusKey] = useState('');
   const [showFrozen, setShowFrozen] = useState(false);
   const [openDay, setOpenDay] = useState<{ date: string; placement: MenuPlacement } | null>(null);
@@ -74,11 +83,14 @@ export function ScheduleGrid({ data, view, showTools }: { data: AppData; view: S
   // 提示条几秒后自动消失，不一直占着地方
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => setToast(''), 6000);
+    const timer = setTimeout(() => setToast(''), toast.length > 60 ? 20000 : 6000); // 内容长的多留一会儿
     return () => clearTimeout(timer);
   }, [toast]);
 
   const stats = useMemo(() => new Map(view.dates.map((d) => [d, dayStats(view.ruleCtx, d)])), [view]);
+  // 点过“补记扣假”以后，没对上的格子一直标红，直到改好或手动关掉
+  const linkChecked = (data.linkCheckedRounds ?? []).includes(view.round.id);
+  const unlinked = useMemo(() => (linkChecked ? unlinkedLeaves(data, view.cells) : new Set<string>()), [linkChecked, data, view.cells]);
   // 剩余假期按本轮最后一天算
   const balances = useMemo(() => computeBalances(data, view.dates[view.dates.length - 1]), [data, view.dates]);
 
@@ -161,6 +173,7 @@ export function ScheduleGrid({ data, view, showTools }: { data: AppData; view: S
 
   // 空白格填假期、给没对应的调休补记扣假：都记成一条修改，可以撤销
   const runBatch = (what: '空白格自动填入假期' | '调休格子补记扣假', result: ReturnType<typeof planFillBlanks>) => {
+    if (what === '调休格子补记扣假') setLinkChecked(view.round.id, true);
     const left = result.left.map((x) => `${view.peopleById.get(x.personId)?.name} ${shortDate(x.date)}`);
     const leftText = left.length > 0 ? `${left.length} 格没有可以扣的假，要人工借休或排班：${left.slice(0, 8).join('、')}${left.length > 8 ? '…' : ''}` : '';
     if (result.changes.length === 0) {
@@ -172,13 +185,12 @@ export function ScheduleGrid({ data, view, showTools }: { data: AppData; view: S
     setToast(`已执行：${what} ${result.changes.length} 格。${leftText}`);
   };
 
-  // 冻结（长假）的人默认不显示在排班表里
-  const frozenPeople = view.roundPeople.filter((p) => p.status === 'frozen');
-  const frozenPending = frozenPeople
-    .map((p) => ({ person: p, count: pendingLongLeaveShifts(data, p.id, view.cells, view.dates) }))
-    .filter((x) => x.count > 0);
+  // 整轮都在休长假的人默认不显示在排班表里
+  const frozenPeople = view.roundPeople.filter((p) => view.hiddenIds.has(p.id));
+  const frozenPending = longLeavePending(data, view.round.id).map((x) => ({ person: view.peopleById.get(x.personId)!, count: x.count }));
+  const awayIds = new Set((data.longLeaves ?? []).filter((l) => l.startDate <= view.dates[view.dates.length - 1] && l.endDate >= view.dates[0]).map((l) => l.personId));
   const shownGroups = view.groups
-    .map((g) => ({ ...g, people: showFrozen ? g.people : g.people.filter((p) => p.status !== 'frozen') }))
+    .map((g) => ({ ...g, people: showFrozen ? g.people : g.people.filter((p) => !view.hiddenIds.has(p.id)) }))
     .filter((g) => g.people.length > 0);
   const rowNo = new Map(shownGroups.flatMap((g) => g.people).map((p, i) => [p.id, i + 1]));
   const groups = shownGroups.filter((g) => levelFilter === 'all' || g.level.id === levelFilter);
@@ -230,7 +242,7 @@ export function ScheduleGrid({ data, view, showTools }: { data: AppData; view: S
         </button>
         {frozenPeople.length > 0 && (
           <button className={'chip' + (showFrozen ? ' on' : '')} onClick={() => setShowFrozen(!showFrozen)} aria-pressed={showFrozen}>
-            显示冻结人员（{frozenPeople.length}）
+            显示整轮长假的人（{frozenPeople.length}）
           </button>
         )}
         <button className="chip" onClick={() => setShowBatchDelete(true)} title="一键删除调休、补休、自定义内容等，可撤销">
@@ -263,10 +275,6 @@ export function ScheduleGrid({ data, view, showTools }: { data: AppData; view: S
         <button className="chip" title="导入的表里已有的 补国庆、调休、补国斓 等，按文字对上是谁的哪天假，并从剩余假期里扣掉" onClick={() => runBatch('调休格子补记扣假', planLinkLeaves(data))}>
           导入的调休补记扣假
         </button>
-        <span className="toolbar-sep" />
-        <button className="stat-button" onClick={() => setShowViolations(!showViolations)} title="点开看具体是哪些人、哪几天">
-          违规 <b style={{ color: view.hardCount > 0 ? 'var(--danger)' : '#15803d' }}>{view.hardCount}</b>　提示 <b style={{ color: '#b45309' }}>{view.softCount}</b>
-        </button>
         <div className="spacer" />
         <span className="legend-item"><span className="swatch s-mod-manual" />手工改过</span>
         <span className="legend-item"><span className="swatch s-requester" />调休</span>
@@ -277,12 +285,32 @@ export function ScheduleGrid({ data, view, showTools }: { data: AppData; view: S
 
       {frozenPending.length > 0 && (
         <div className="menu-note" style={{ margin: '0 0 6px', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', color: '#7a3e00', background: '#fff7ed' }}>
-          <span>冻结（长假）人员本轮还有班没分出去：</span>
+          <span>休长假的人本轮还有班没分出去：</span>
           {frozenPending.map(({ person, count }) => (
             <button key={person.id} className="btn" style={{ height: 26 }} onClick={() => setLongLeaveFor(person.id)}>
               {person.name} {count} 个班 · 分配给调休的人…
             </button>
           ))}
+        </div>
+      )}
+
+      {linkChecked && (
+        <div className="menu-note" style={{ margin: '0 0 6px', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', color: unlinked.size > 0 ? '#991b1b' : '#15803d', background: unlinked.size > 0 ? '#fdecec' : '#ecfdf3' }}>
+          {unlinked.size > 0 ? (
+            <span>
+              <b>{unlinked.size} 格</b>调休没对上是哪天的假，已标红底。点开格子重新选（自己的假、借同事的、补休明细都可以），选好后红底自动消失。
+            </span>
+          ) : (
+            <span>本轮的调休都对上假期了。</span>
+          )}
+          {unlinked.size > 0 && (
+            <button className="btn" style={{ height: 26 }} onClick={() => locate(Array.from(unlinked)[(Array.from(unlinked).indexOf(focusKey) + 1) % unlinked.size])}>
+              定位下一格
+            </button>
+          )}
+          <button className="btn" style={{ height: 26 }} onClick={() => setLinkChecked(view.round.id, false)}>
+            {unlinked.size > 0 ? '取消标红' : '知道了'}
+          </button>
         </div>
       )}
 
@@ -337,7 +365,8 @@ export function ScheduleGrid({ data, view, showTools }: { data: AppData; view: S
                   <div className="fx">{rowNo.get(person.id)}</div>
                   <div className="fx name" style={g.level.nameColor ? { color: g.level.nameColor } : undefined} title={levelLabel(g.level)}>
                     {person.name}
-                    {person.status !== 'active' && <span className="person-tag">{person.status === 'noRotate' ? '锁行' : '冻结'}</span>}
+                    {(person.status === 'frozen' || awayIds.has(person.id)) && <span className="person-tag">长假</span>}
+                    {person.status === 'noRotate' && <span className="person-tag">锁行</span>}
                   </div>
                   {view.dates.map((date, dayIndex) => {
                     const key = cellKey(person.id, date);
@@ -355,6 +384,8 @@ export function ScheduleGrid({ data, view, showTools }: { data: AppData; view: S
                     let cls = 'cell ';
                     if (previewText) {
                       cls += 's-preview';
+                    } else if (unlinked.has(key)) {
+                      cls += 's-unlinked';
                     } else if (marked) {
                       // 改过的格子整格上色，一眼能看出谁被调整了
                       cls += role === 'requester' ? 's-requester' : role === 'cover' ? 's-cover' : 's-mod-manual';
@@ -362,6 +393,7 @@ export function ScheduleGrid({ data, view, showTools }: { data: AppData; view: S
                       cls += value === null ? 'k-empty' : shift ? 'k-' + shift.category : 'k-custom';
                       if (onlyModified && !isModified) cls += ' s-dim';
                     }
+                    const comp = value && 'shiftId' in value ? value.comp : undefined;
                     const cellVs = view.cellViolations.get(key);
                     if (cellVs && !previewText) cls += cellVs.some((v) => v.severity === 'hard') ? ' v-hard' : ' v-soft';
                     if ((latestKeys.has(key) || focusKey === key) && !previewText) cls += ' s-latest';
@@ -372,7 +404,7 @@ export function ScheduleGrid({ data, view, showTools }: { data: AppData; view: S
                         <button
                           className={cls}
                           data-cell={key}
-                          title={[isModified ? `${text} · 本轮改过，点开看记录` : text || '空白格', ...(cellVs ?? []).map((v) => v.message)].join('\n')}
+                          title={[isModified ? `${text} · 本轮改过，点开看记录` : text || '空白格', ...(comp ? [describeComp(data, comp)] : []), ...(unlinked.has(key) ? ['没对上是哪天的假，点开重新选'] : []), ...(cellVs ?? []).map((v) => v.message)].join('\n')}
                           aria-label={`${person.name} ${shortDate(date)} ${text || '空白'}${isModified ? '，有修改记录' : ''}`}
                           onClick={(e) => onCellClick(e, person.id, dayIndex)}
                         >
@@ -418,13 +450,18 @@ export function ScheduleGrid({ data, view, showTools }: { data: AppData; view: S
                               setOpenCell(null);
                               openCellHistory(person.id, date);
                             }}
+                            onClearLongLeave={() => {
+                              const l = longLeaveOn(data, person.id, date);
+                              if (l) commitCell('manual', person, dayIndex, longLeaveCell(l), `${label(person, dayIndex)} 的 ${text} 已另外安排，改成长假`);
+                            }}
                           />
                         )}
                       </div>
                     );
                   })}
                   <div className="fx" style={(balances.get(person.id)?.total ?? 0) < 0 ? { color: 'var(--danger)', fontWeight: 700 } : undefined}>
-                    {balances.get(person.id)?.statutoryLeft} / {balances.get(person.id)?.annualLeft}
+                    {(balances.get(person.id)?.statutoryLeft ?? 0) + (balances.get(person.id)?.carriedStatutory ?? 0)} /{' '}
+                    {(balances.get(person.id)?.annualLeft ?? 0) + (balances.get(person.id)?.carried ?? 0) - (balances.get(person.id)?.carriedStatutory ?? 0)}
                     {(balances.get(person.id)?.owed ?? 0) > 0 && ` 欠${balances.get(person.id)!.owed}`}
                   </div>
                 </div>
@@ -440,7 +477,7 @@ export function ScheduleGrid({ data, view, showTools }: { data: AppData; view: S
           <div className="plan-panel-head" style={{ cursor: 'default' }}>
             <strong style={{ fontSize: 14 }}>规则检查：违规 {view.hardCount}，提示 {view.softCount}</strong>
             <div className="spacer" />
-            <button className="btn icon" aria-label="关闭" onClick={() => setShowViolations(false)}>
+            <button className="btn icon" aria-label="关闭" onClick={onCloseViolations}>
               ✕
             </button>
           </div>

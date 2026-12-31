@@ -1,9 +1,10 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { shortDate, weekdayName } from '../../domain/dates';
 import { checkLeaveRequest, isFixedCell, isRequesterCell } from '../../domain/cellLock';
-import { describeLeaveRef, leaveOf } from '../../domain/leave';
+import { describeComp, describeLeaveRef, leaveOf } from '../../domain/leave';
 import type { LeaveOption } from '../../domain/leave';
 import { LeaveChooser } from '../LeaveChooser';
+import { longLeaveOn } from '../../domain/longLeaveDates';
 import { canPersonWork } from '../../domain/rules';
 import { checkChanges, isWork, violationText } from '../../domain/rulesEngine';
 import { cellHistory, describeCell } from '../../domain/schedule';
@@ -38,9 +39,10 @@ interface Props {
   onSetCustom(text: string): void;
   onDelete(): void;
   onOpenHistory(): void;
+  onClearLongLeave(): void; // 长假里没分出去的班已经另外安排好了，改成长假
 }
 
-export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave, onSetLeave, onPickShift, onSetCustom, onDelete, onOpenHistory }: Props) {
+export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave, onSetLeave, onPickShift, onSetCustom, onDelete, onOpenHistory, onClearLongLeave }: Props) {
   const [customText, setCustomText] = useState('');
   const [editingCustom, setEditingCustom] = useState(false);
   const [force, setForce] = useState(false); // 仍要排：允许选违反拦截规则的班次
@@ -75,6 +77,8 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
   const leaveRules = direct ? { hard: [], soft: [] } : checkLeaveRequest(view.ruleCtx, person.id, date);
   const leaveWhy = leaveRules.hard.join('；');
   const leaveRef = leaveOf(value);
+  const comp = value && 'shiftId' in value ? value.comp : undefined;
+  const longLeave = longLeaveOn(data, person.id, date);
 
   // 当前是每天只有 1 个的班（如 3-7），直接换成别的班后当天这个班就没人上了，提醒一下
   const leftEmpty =
@@ -109,6 +113,30 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
     });
   const existing = view.cellViolations.get(cellKey(person.id, date)) ?? [];
   const blockedReasons = Array.from(new Set(choices.map((c) => c.why).filter(Boolean)));
+
+  // 长假期间不排班：要排先改长假日期；还没分出去的班可以改成长假
+  if (longLeave) {
+    return (
+      <div ref={ref} className="cell-menu" role="dialog" aria-label="格子操作" style={{ top: pos.top, left: pos.left, visibility: pos.visible ? 'visible' : 'hidden' }}>
+        <div className="menu-title">
+          {person.name} · {shortDate(date)} {weekdayName(date)} · {longLeave.type}
+        </div>
+        <div className="menu-note">
+          {longLeave.startDate} ~ {longLeave.endDate} 在休{longLeave.type}，不参与排班和联动。要在这一天排班，先到“人员”页修改长假日期。
+        </div>
+        {working && (
+          <>
+            <div className="menu-note" style={{ color: 'var(--warn)', background: '#fff7ed' }}>
+              这一天原来的 {current!.name} 还没分出去。可以用表格上方的“分配”；如果已经手工安排给别人了，点下面把这一格改成长假。
+            </div>
+            <button className="btn" onClick={onClearLongLeave}>
+              已另外安排，改成长假
+            </button>
+          </>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div ref={ref} className="cell-menu" role="dialog" aria-label="格子操作" style={{ top: pos.top, left: pos.left, visibility: pos.visible ? 'visible' : 'hidden' }}>
@@ -160,11 +188,11 @@ export function CellMenu({ data, view, person, dayIndex, placement, onStartLeave
         personId={person.id}
         date={date}
         exclude={{ cell: cellKey(person.id, date) }}
-        selected={onLeave ? { ref: leaveRef, text: describeCell(value, view.shiftsById), label: '' } : null}
+        selected={onLeave ? { ref: leaveRef, text: describeCell(value, view.shiftsById), label: '', comp } : null}
         disabled={fixed || !!leaveWhy}
         onPick={(o) => (direct ? onSetLeave(o) : onStartLeave(o))}
       />
-      {onLeave && <div className="menu-note">{leaveRef ? describeLeaveRef(data, leaveRef) : '这一格还没有对应到哪天的假，没有扣减'}；改成上班或删除后假期自动退回</div>}
+      {onLeave && <div className="menu-note">{leaveRef ? describeLeaveRef(data, leaveRef) : comp ? describeComp(data, comp) : '这一格还没有对应到哪天的假，没有扣减'}；改成上班或删除后假期自动退回</div>}
       {leaveWhy && !fixed && <div className="menu-note">{leaveWhy}</div>}
       {!leaveWhy && leaveRules.soft.length > 0 && <div className="menu-note" style={{ color: 'var(--warn)' }}>提示：{leaveRules.soft.join('；')}</div>}
 
